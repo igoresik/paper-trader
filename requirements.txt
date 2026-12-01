@@ -1,8 +1,8 @@
-fastapi==0.162.0
-numpy==2.5.4
-pandas==3.1.0
+fastapi==0.165.0
+numpy==2.5.5
+pandas==3.1.1
 pywebview==6.2.1; sys_platform == "win32"
 scikit-learn==1.9.1
 uvicorn==0.54.0
-websockets==17.3
-yfinance==1.7.0
+websockets==17.4
+yfinance==1.8.0
