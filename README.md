@@ -194,7 +194,7 @@ A price from Yahoo's stream reaches the worker, which fills any waiting order it
 | `papertrader/desktop.py` | The desktop window around the API |
 | `papertrader/schema.sql`, `papertrader/db.py` | The database, and the numbered upgrade steps that keep installed copies' data |
 | `ui/` | The React app (Vite, TypeScript, Tailwind, Lightweight Charts) |
-| `tests/` | pytest suite (ledger, market data, features, model, replay, API) |
+| `tests/` | pytest suite (ledger, market data, features, model, replay, worker, discover, db upgrades, updates, CLI, API) |
 | `PaperTrader.spec`, `installer.iss`, `build.ps1` | The Windows build |
 | `scripts/make_icon.py` | Draws `assets/icon.ico` |
 
