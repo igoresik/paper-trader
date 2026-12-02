@@ -27,6 +27,16 @@ def test_an_older_release_or_no_answer_offers_nothing(monkeypatch, release):
     assert updates.newer() is None
 
 
+def test_versions_compare_as_numbers_not_text(monkeypatch):
+    answer(monkeypatch, {"tag_name": "v1.10.0", "html_url": "x"})
+    assert updates.newer() == {"version": "1.10.0", "url": "x"}
+
+
+def test_a_prerelease_tag_offers_nothing(monkeypatch):
+    answer(monkeypatch, {"tag_name": "v99.0.0-rc1", "html_url": "x"})
+    assert updates.newer() is None
+
+
 def test_yahoo_counts_as_down_until_it_answers_again(monkeypatch):
     class Broken:
         def history(self, **kw):
