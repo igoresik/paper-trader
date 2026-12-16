@@ -280,6 +280,21 @@ export interface Equity {
   benchmark_index: (number | null)[];
 }
 
+export interface Dividend {
+  account_id: number;
+  symbol: string;
+  /** the ex-date's day start */
+  ts: number;
+  /** negative for a short */
+  shares: number;
+  /** dollars a share, in millionths */
+  amount_micro: number;
+  /** credited, or negative when a short paid it */
+  cash_cents: number;
+  /** what a short owed beyond its cash */
+  unpaid_cents: number;
+}
+
 export interface ReportBase {
   sells: number;
   wins: number;
@@ -300,6 +315,8 @@ export interface ReportBase {
 
 export interface ReportCard extends ReportBase {
   spy_return: number | null;
+  /** dividends received minus dividends a short paid */
+  dividends_cents: number;
 }
 
 export interface ReplayState {
@@ -410,6 +427,7 @@ export const api = {
       "GET",
       `/portfolio/${id}/history${q({ page, page_size: pageSize, symbol: symbol || undefined, side })}`,
     ),
+  dividends: (id: number) => call<Dividend[]>("GET", `/portfolio/${id}/dividends`),
   historyCsvUrl: (id: number) => `/portfolio/${id}/history.csv`,
   equity: (id: number, range: string) => call<Equity>("GET", `/portfolio/${id}/equity${q({ range })}`),
   report: (id: number) => call<ReportCard>("GET", `/portfolio/${id}/report`),

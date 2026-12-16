@@ -188,6 +188,7 @@ def refresh(symbol, interval="1d", now=None):
         conn.execute("DELETE FROM bars WHERE symbol = ? AND interval = ?", (symbol, interval))
         conn.executemany("INSERT INTO bars VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
         _keep_splits(conn, symbol, frame)
+        _keep_dividends(conn, symbol, frame)
         conn.execute(
             "INSERT INTO fetches VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET fetched_at = excluded.fetched_at",
             (symbol, interval, now),
@@ -206,11 +207,23 @@ def _keep_splits(conn, symbol, frame):
         )
 
 
+def _keep_dividends(conn, symbol, frame):
+    """Yahoo marks a cash dividend on its ex-date, in dollars per share; it's stored once, in millionths of a dollar."""
+    if "Dividends" in frame:
+        conn.executemany(
+            "INSERT OR IGNORE INTO dividends (symbol, ts, amount_micro) VALUES (?, ?, ?)",
+            [(symbol, day_start(int(at.timestamp())), micro)
+             for at, amount in frame["Dividends"].items()
+             if amount and not pd.isna(amount) and (micro := round(float(amount) * 1_000_000)) > 0],
+        )
+
+
 def check_splits(symbol):
-    """The last few days' splits. A split takes effect at the open, long before that day's bar is complete."""
+    """The last few days' splits and dividends. A split takes effect at the open, long before that day's bar is complete."""
     frame = _history(_ticker(symbol), symbol, period="5d", interval="1d", auto_adjust=False, actions=True)
     with db.tx() as conn:
         _keep_splits(conn, symbol, frame)
+        _keep_dividends(conn, symbol, frame)
 
 
 def split_factor(symbol):

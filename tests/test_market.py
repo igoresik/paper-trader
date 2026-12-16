@@ -198,3 +198,19 @@ def test_refresh_skips_a_bar_with_a_missing_open(monkeypatch):
     serve(monkeypatch, frame)
     assert market.refresh("spy", "1d", now=ny(2026, 10, 16, 15)) == 2
     assert closes() == [10_000, 10_200]
+
+
+def test_refresh_keeps_the_dividends_yahoo_marks_once(monkeypatch):
+    serve(monkeypatch, daily(["2026-10-13", "2026-10-14", "2026-10-15"], [100.0, 99.0, 99.5])
+          .assign(Dividends=[0.0, 0.2575, float("nan")]))
+    market.refresh("SPY", "1d", now=ny(2026, 10, 20, 12))
+    market.refresh("SPY", "1d", now=ny(2026, 10, 20, 13))
+    assert db.query("SELECT symbol, ts, amount_micro, applied_at FROM dividends") == [
+        {"symbol": "SPY", "ts": ny(2026, 10, 14), "amount_micro": 257_500, "applied_at": None}
+    ]
+
+
+def test_check_splits_also_picks_up_a_dividend_on_the_ex_date(monkeypatch):
+    serve(monkeypatch, daily(["2026-10-14"], [99.0]).assign(Dividends=[0.5]))
+    market.check_splits("SPY")
+    assert db.query("SELECT ts, amount_micro FROM dividends") == [{"ts": ny(2026, 10, 14), "amount_micro": 500_000}]
