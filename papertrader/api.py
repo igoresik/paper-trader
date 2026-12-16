@@ -54,6 +54,7 @@ class MarketOrderIn(BaseModel):
     side: Side
     shares: Shares
     short: bool = False  # a sell may open or add to a short; without it a sell only sells shares held
+    time_in_force: Literal["GTC", "DAY"] = "GTC"  # DAY: ends at the close; a market order only waits when queued
 
 
 class OrderIn(MarketOrderIn):
@@ -83,6 +84,7 @@ class ReplayOrderIn(BaseModel):
     short: bool = False
     limit_cents: Cents | None = None
     stop_cents: Cents | None = None
+    time_in_force: Literal["GTC", "DAY"] = "GTC"
 
 
 class StepIn(BaseModel):
@@ -158,6 +160,11 @@ class Hub:
         for queue in self.queues:
             if not queue.full():  # a stalled window misses updates rather than filling memory
                 queue.put_nowait(event)
+
+
+def day_end(body):
+    """When a good-for-the-day order ends, or None for one that stays until cancelled."""
+    return market.next_close(int(time.time())) if body.time_in_force == "DAY" else None
 
 
 def _since(span, now=None):
@@ -358,7 +365,8 @@ def create_app(run_worker=True):
     @app.post("/replays/{account_id}/orders", status_code=201, tags=["replay"])
     def replay_order(account_id: RowId, body: ReplayOrderIn):
         """Placed after the day's close: a market order fills at the next open, limits and stops when reached."""
-        return replay.order(account_id, body.side, body.type, body.shares, body.limit_cents, body.stop_cents, body.short)
+        return replay.order(account_id, body.side, body.type, body.shares, body.limit_cents, body.stop_cents, body.short,
+                            body.time_in_force == "DAY")
 
     @app.post("/replays/{account_id}/step", tags=["replay"])
     def replay_step(account_id: RowId, body: StepIn):
@@ -424,7 +432,8 @@ def create_app(run_worker=True):
             if last is None:
                 raise market.MarketError(f"There is no price for {symbol} yet. Try again in a moment.")
             order = ledger.place_order(body.account_id, symbol, body.side, "MARKET", body.shares,
-                                       ref_price_cents=last, costs=costs, short=body.short)
+                                       ref_price_cents=last, costs=costs, short=body.short,
+                                       expires_at=day_end(body))
             worker.orders_changed()
             worker.watch(symbol)
             hub.publish(tagged("order", order))
@@ -443,7 +452,7 @@ def create_app(run_worker=True):
         worker.check_splits(symbol)
         order = ledger.place_order(body.account_id, symbol, body.side, body.type, body.shares, body.limit_cents,
                                    body.stop_cents, ref_price_cents=worker.price(symbol), costs=settings.costs(),
-                                   short=body.short)
+                                   short=body.short, expires_at=day_end(body))
         worker.orders_changed()
         worker.watch(symbol)
         hub.publish(tagged("order", order))

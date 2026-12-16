@@ -132,3 +132,49 @@ def test_a_replay_whose_prices_are_gone_says_so(aapl):
         replay.order(acc, "BUY", "MARKET", 1)
     with pytest.raises(ledger.Conflict, match="gone"):
         replay.state(acc)
+
+
+def test_a_day_order_in_a_replay_ends_at_the_close_of_the_next_day_played(aapl):
+    acc = replay.start("AAPL", START, 1_000_000)["account"]["id"]
+    kept = replay.order(acc, "BUY", "LIMIT", 1, limit_cents=5_000)
+    day = replay.order(acc, "BUY", "LIMIT", 1, limit_cents=5_000, day=True)
+    assert day["expires_at"] == market.session_close(START + DAY) and kept["expires_at"] is None
+    replay.step(acc)
+    assert [o["id"] for o in ledger.orders(acc)] == [kept["id"]]
+    ended = ledger.orders(acc, "CANCELLED")[0]
+    assert (ended["id"], ended["reason"], ended["closed_at"]) == (day["id"], ledger.EXPIRED, day["expires_at"])
+    assert [o["id"] for o in replay.state(acc)["orders"]] == [kept["id"]]
+
+
+def test_a_day_order_in_a_replay_fills_when_its_price_is_reached_that_day(aapl):
+    acc = replay.start("AAPL", START, 1_000_000)["account"]["id"]
+    order = replay.order(acc, "SELL", "LIMIT", 1, limit_cents=10_100, day=True, short=True)  # day 2 opens at $101
+    assert [f["order_id"] for f in replay.step(acc)] == [order["id"]]
+    assert ledger.orders(acc, "CANCELLED") == []
+
+
+def test_a_replay_day_order_ends_after_a_gap_in_the_bars(put_bars):
+    put_bars("AAPL", [100.0, 101.0], start=START)
+    put_bars("AAPL", [102.0], start=START + 4 * DAY)  # a long weekend
+    acc = replay.start("AAPL", START, 1_000_000)["account"]["id"]
+    replay.step(acc)
+    day = replay.order(acc, "BUY", "LIMIT", 1, limit_cents=5_000, day=True)
+    assert day["expires_at"] == market.session_close(START + 4 * DAY)
+    replay.step(acc)
+    assert ledger.orders(acc) == [] and len(ledger.orders(acc, "CANCELLED")) == 1
+
+
+def test_a_replay_day_order_on_the_last_day_played_still_gets_an_end(aapl):
+    acc = replay.start("AAPL", START, 1_000_000)["account"]["id"]
+    replay.step(acc, 29)
+    order = replay.order(acc, "BUY", "LIMIT", 1, limit_cents=5_000, day=True)
+    assert order["expires_at"] > market.session_close(START + 29 * DAY)
+
+
+def test_stepping_a_replay_never_ends_a_live_day_order(aapl):
+    live = ledger.create_account("Live", 100_000)["id"]
+    now = market.session_close(START)
+    ledger.place_order(live, "AAPL", "BUY", "LIMIT", 1, limit_cents=5_000, now=now - 60, expires_at=now + 3_600)
+    acc = replay.start("AAPL", START, 1_000_000)["account"]["id"]
+    replay.step(acc, 3)
+    assert len(ledger.orders(live)) == 1

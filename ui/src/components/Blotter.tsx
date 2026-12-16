@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Tabs } from "radix-ui";
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { useDesk } from "../desk";
 import { api, type Order, type Portfolio, type Position } from "../lib/api";
 import { dateTime, held, money, percent, price, shares } from "../lib/format";
 import { useQuote } from "../lib/live";
-import { Button, Change, cx, Empty } from "./ui";
+import { Button, Change, cx, Empty, Segmented } from "./ui";
 
 const th = "px-3 py-1.5 text-left text-[11px] font-medium text-ink-3";
 const td = "px-3 py-1.5";
@@ -89,8 +90,50 @@ export function PositionsTable({ portfolio, wide }: { portfolio: Portfolio | und
   );
 }
 
+/** What an order is: its type, and how long it lasts when that isn't until cancelled. */
+export function orderKind(o: Order) {
+  const kind = o.type === "MARKET" ? "at the open" : o.type.toLowerCase();
+  return o.expires_at ? `${kind}, good for the day` : kind;
+}
+
+function EndedOrders({ accountId }: { accountId: number }) {
+  const cancelled = useQuery({ queryKey: ["orders", accountId, "CANCELLED"], queryFn: () => api.orders(accountId, "CANCELLED") });
+  const rejected = useQuery({ queryKey: ["orders", accountId, "REJECTED"], queryFn: () => api.orders(accountId, "REJECTED") });
+  const ended = [...(cancelled.data ?? []), ...(rejected.data ?? [])].sort((a, b) => (b.closed_at ?? 0) - (a.closed_at ?? 0));
+  if (!ended.length) return <Empty title="No ended orders">Orders you cancel, that expire at the close or that the ledger refuses are listed here with the reason.</Empty>;
+  return (
+    <table className="w-full">
+      <thead>
+        <tr>
+          <th className={th}>Symbol</th>
+          <th className={th}>Order</th>
+          <th className={cx(th, "text-right")}>Shares</th>
+          <th className={cx(th, "text-right")}>Price</th>
+          <th className={th}>Ended</th>
+          <th className={th}>Why</th>
+        </tr>
+      </thead>
+      <tbody>
+        {ended.map((o) => (
+          <tr key={o.id} className="border-t border-rule">
+            <td className={cx(td, "font-semibold")}>{o.symbol}</td>
+            <td className={td}>
+              <span className={o.side === "BUY" ? "text-buy" : "text-sell"}>{o.side === "BUY" ? "Buy" : "Sell"}</span> {orderKind(o)}
+            </td>
+            <td className={cx(td, "num text-right")}>{shares(o.shares)}</td>
+            <td className={cx(td, "num text-right")}>{price(o.limit_cents ?? o.stop_cents)}</td>
+            <td className={cx(td, "text-ink-2")}>{o.closed_at ? dateTime(o.closed_at) : "—"}</td>
+            <td className={cx(td, "text-ink-2")}>{o.reason ?? (o.status === "CANCELLED" ? "Cancelled by you." : "Refused.")}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 function OrdersTable({ accountId }: { accountId: number }) {
   const client = useQueryClient();
+  const [view, setView] = useState<"open" | "ended">("open");
   const { data: orders = [] } = useQuery({ queryKey: ["orders", accountId], queryFn: () => api.orders(accountId) });
   const cancel = useMutation({
     mutationFn: api.cancelOrder,
@@ -100,8 +143,14 @@ function OrdersTable({ accountId }: { accountId: number }) {
     },
     onError: (e) => toast.error(e.message),
   });
-  if (!orders.length) return <Empty title="No open orders">Limit and stop orders wait here until their price comes, even while the app is closed.</Empty>;
+  const switcher = (
+    <Segmented size="sm" label="Open or ended orders" value={view} onChange={setView} className="m-2"
+      options={[{ value: "open", label: "Open" }, { value: "ended", label: "Ended" }]} />
+  );
+  if (view === "ended") return <>{switcher}<EndedOrders accountId={accountId} /></>;
+  if (!orders.length) return <>{switcher}<Empty title="No open orders">Limit and stop orders wait here until their price comes, even while the app is closed.</Empty></>;
   return (
+    <>{switcher}
     <table className="w-full">
       <thead>
         <tr>
@@ -119,11 +168,14 @@ function OrdersTable({ accountId }: { accountId: number }) {
             <td className={cx(td, "font-semibold")}>{o.symbol}</td>
             <td className={td}>
               <span className={o.side === "BUY" ? "text-buy" : "text-sell"}>{o.side === "BUY" ? "Buy" : "Sell"}</span>{" "}
-              {o.type === "MARKET" ? "at the open" : o.type.toLowerCase()}
+              {orderKind(o)}
             </td>
             <td className={cx(td, "num text-right")}>{shares(o.shares)}</td>
             <td className={cx(td, "num text-right")}>{price(o.limit_cents ?? o.stop_cents)}</td>
-            <td className={cx(td, "text-ink-2")}>{dateTime(o.created_at)}</td>
+            <td className={cx(td, "text-ink-2")}>
+              {dateTime(o.created_at)}
+              {o.expires_at ? <span className="block text-ink-3">ends {dateTime(o.expires_at)}</span> : null}
+            </td>
             <td className={cx(td, "text-right")}>
               <Button tone="quiet" className="h-6 px-2 text-xs" disabled={cancel.isPending} onClick={() => cancel.mutate(o.id)}>
                 Cancel
@@ -133,6 +185,7 @@ function OrdersTable({ accountId }: { accountId: number }) {
         ))}
       </tbody>
     </table>
+    </>
   );
 }
 

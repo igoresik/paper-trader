@@ -194,3 +194,64 @@ def test_a_dividend_is_paid_once_even_if_the_worker_runs_twice():
     worker.apply_splits("AAPL")
     assert [(e["type"], e["cash_cents"]) for e in events] == [("dividend", 500)]
     assert ledger.account(acc)["cash_balance_cents"] == 100_000 - 95_000 + 500
+
+MON_CLOSE = OPEN + 23_400
+
+
+def seeded_worker(monkeypatch, rows, now):
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(market, "intraday", lambda symbols, period="1d": {s: rows for s in symbols})
+    events = []
+    return Worker(events.append), events
+
+
+def minute(ts, low, high):
+    return {"ts": ts, "open": 10_000, "high": high, "low": low, "close": 10_000, "volume": 1}
+
+
+def expired(events):
+    return [e for e in events if e["type"] == "expired"]
+
+
+def test_a_day_order_ends_once_its_close_is_over_and_the_prices_were_matched(monkeypatch):
+    acc = ledger.create_account("Main", 100_000)["id"]
+    order = ledger.place_order(acc, "AAPL", "BUY", "LIMIT", 1, limit_cents=9_000, now=OPEN - 60, expires_at=MON_CLOSE)
+    rows = [minute(OPEN + 60 * i, 9_500, 10_500) for i in range(390)]
+    worker, events = seeded_worker(monkeypatch, rows, MON_CLOSE + market.SETTLE - 1)
+    worker.expire_orders()
+    assert ledger.orders(acc)[0]["id"] == order["id"]  # Yahoo may still change the last bars
+    monkeypatch.setattr(time, "time", lambda: MON_CLOSE + market.SETTLE)
+    worker.expire_orders()
+    assert ledger.orders(acc) == [] and ledger.orders(acc, "CANCELLED")[0]["reason"] == ledger.EXPIRED
+    assert [(e["order_type"], e["id"]) for e in expired(events)] == [("LIMIT", order["id"])]
+    worker.expire_orders()  # nothing left
+    assert len(expired(events)) == 1
+
+
+def test_a_day_order_whose_price_was_reached_while_the_app_was_closed_fills_instead(monkeypatch):
+    acc = ledger.create_account("Main", 100_000)["id"]
+    ledger.place_order(acc, "AAPL", "BUY", "LIMIT", 1, limit_cents=9_000, now=OPEN - 60, expires_at=MON_CLOSE)
+    rows = [minute(OPEN + 60 * i, 9_500, 10_500) for i in range(390)]
+    rows[100] = minute(OPEN + 6_000, 8_900, 10_000)  # dipped through the limit mid-day
+    worker, events = seeded_worker(monkeypatch, rows, MON_CLOSE + 2 * 86_400)  # app opened on Wednesday
+    worker.expire_orders()
+    assert [t["price_cents"] for t in ledger.history(acc)["items"]] == [9_000]
+    assert ledger.orders(acc) == [] and ledger.orders(acc, "CANCELLED") == []
+    assert expired(events) == []
+
+
+def test_a_day_order_stays_when_yahoo_has_no_prices_for_its_symbol(monkeypatch):
+    acc = ledger.create_account("Main", 100_000)["id"]
+    ledger.place_order(acc, "AAPL", "BUY", "LIMIT", 1, limit_cents=9_000, now=OPEN - 60, expires_at=MON_CLOSE)
+    worker, _ = seeded_worker(monkeypatch, [], MON_CLOSE + 3_600)
+    worker.expire_orders()
+    assert len(ledger.orders(acc)) == 1
+
+
+def test_good_till_cancelled_orders_never_start_a_price_fetch(monkeypatch):
+    acc = ledger.create_account("Main", 100_000)["id"]
+    ledger.place_order(acc, "AAPL", "BUY", "LIMIT", 1, limit_cents=9_000, now=OPEN - 60)
+    worker, _ = seeded_worker(monkeypatch, [], MON_CLOSE + 9 * 86_400)
+    monkeypatch.setattr(market, "intraday", lambda *a, **k: pytest.fail("no day order is due"))
+    worker.expire_orders()
+    assert len(ledger.orders(acc)) == 1

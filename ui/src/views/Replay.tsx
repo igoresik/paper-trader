@@ -56,6 +56,7 @@ function Ticket({ s }: { s: ReplayState }) {
   const [type, setType] = useState<OrderType>("MARKET");
   const [qty, setQty] = useState("10");
   const [at, setAt] = useState("");
+  const [day, setDay] = useState(false);
   const id = s.account.id;
   const owned = s.portfolio.positions[0]?.shares ?? 0; // below zero: short
   const shorting = side === "SELL" && owned <= 0;
@@ -65,6 +66,7 @@ function Ticket({ s }: { s: ReplayState }) {
       return api.replayOrder(id, {
         side, type, shares: Number(qty), short: shorting,
         ...(type === "LIMIT" ? { limit_cents: cents } : type === "STOP" ? { stop_cents: cents } : {}),
+        ...(day ? { time_in_force: "DAY" as const } : {}),
       });
     },
     onSuccess: () => client.invalidateQueries({ queryKey: ["replay", id] }),
@@ -88,6 +90,10 @@ function Ticket({ s }: { s: ReplayState }) {
           </label>
         )}
       </div>
+      <label className="flex items-center gap-2 text-[12px] text-ink-2">
+        <input type="checkbox" checked={day} onChange={(e) => setDay(e.target.checked)} />
+        Good for the day: ends at the next day’s close
+      </label>
       <p className="text-[12px] text-ink-2">
         {type === "MARKET" ? "Fills at the next day’s open." : `Fills on a later day once the price ${type === "LIMIT" ? "reaches" : "crosses"} it.`}
       </p>
@@ -207,7 +213,7 @@ function Session({ id, onClosed }: { id: number; onClosed: () => void }) {
               {s.orders.map((o) => (
                 <li key={o.id} className="flex items-center justify-between gap-2">
                   <span className={o.side === "BUY" ? "text-buy" : "text-sell"}>{o.side === "BUY" ? "Buy" : "Sell"} {o.shares}</span>
-                  <span className="num text-ink-2">{o.type === "MARKET" ? "at the open" : `${o.type === "LIMIT" ? "limit" : "stop"} ${money(o.limit_cents ?? o.stop_cents)}`}</span>
+                  <span className="num text-ink-2">{o.type === "MARKET" ? "at the open" : `${o.type === "LIMIT" ? "limit" : "stop"} ${money(o.limit_cents ?? o.stop_cents)}`}{o.expires_at ? ", one day" : ""}</span>
                   <button type="button" aria-label={`Cancel order ${o.id}`} className="text-ink-3 hover:text-ink" onClick={() => cancel.mutate(o.id)}>
                     <X className="size-3.5" />
                   </button>

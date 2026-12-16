@@ -133,6 +133,17 @@ def session_close(ts):
     return int(datetime.combine(datetime.fromtimestamp(ts, NY).date(), CLOSE, NY).timestamp())
 
 
+def next_close(ts):
+    """The close of the session ts is in or waiting for: that day's 16:00 while it hasn't passed, else the next
+    weekday's. Holidays aren't known, so one counts as a session."""
+    day = datetime.fromtimestamp(ts, NY).date()
+    if day.weekday() >= 5 or ts >= session_close(ts):
+        day += timedelta(days=1)
+        while day.weekday() >= 5:
+            day += timedelta(days=1)
+    return int(datetime.combine(day, CLOSE, NY).timestamp())
+
+
 def is_complete(ts, interval, now):
     end = min(ts + (3_600 if interval == "1h" else 86_400), session_close(ts))
     return now >= end + SETTLE
