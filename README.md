@@ -29,6 +29,7 @@ Good to know:
 - The window is drawn by Microsoft Edge WebView2, which comes with Windows 10 and 11.
 - The first start after installing takes longer (Windows checks the new files); after that it opens in about two seconds.
 - Your data is kept in `%LOCALAPPDATA%\PaperTrader`. Uninstalling (Windows Settings > Apps) leaves it there, so a reinstall keeps your portfolios, and a newer version upgrades the data in place.
+- Dividends come from Yahoo's data and are paid on the ex-date, not the later pay date, with no tax withheld. Only ones that start after you update to this version are paid, and one is skipped if a split falls on or after its ex-date, or if its amount is bigger than the share's price. A short that can't cover its dividend pays what cash it has, and the rest shows as unpaid. Replays don't pay dividends, since they trade on adjusted prices.
 - When a new version is out, the top bar links to it. The check is one request to GitHub per start, and it can be switched off in Settings.
 
 ## What you can do
@@ -51,6 +52,7 @@ Good to know:
 - **Report card:** the honest test the model gets, applied to you: how many closed trades (sales and buy-backs) made money, average win and loss, your biggest drop, what commission and slippage cost you, how often you were in the market, and how SPY and SPY's model did over the same days.
 - **Replay:** trade a symbol's past one day at a time, seeing only the days up to the replay's date. A year takes an afternoon instead of a year, and the report card compares you with buying and holding and with the model's out-of-sample calls for the same days.
 - **Model lab:** change how the model works and test it the honest way, then pick which test drives the live signal.
+- **Dividends:** a cash dividend is credited to the shares you held before the ex-date's open, and charged to a short, as at a real broker. Amounts are rounded to the cent against you (a payout down, a payment up). They show in a Dividends list, the CSV export, the equity curve and the report card.
 - **Stock splits:** held shares, open orders and the model's record move to the new share count. A reverse split that leaves part of a share pays that part out in cash.
 - **Look:** dark or light, or follow Windows. Up and down colours can be green/red, red/green, or blue/orange for colour-blind eyes. Direction always comes with an arrow and a sign as well.
 

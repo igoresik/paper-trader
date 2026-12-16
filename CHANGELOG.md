@@ -1,5 +1,9 @@
 # Changelog
 
+## Not released yet
+
+- **Dividends.** Cash dividends are paid to the shares held before the ex-date's open and charged to short sellers, once per portfolio, and show up in the cash, the equity curve, the report card, a new Dividends list on the Portfolio page and the CSV export. Rounding goes against you: a payout rounds down to the cent, a payment up. Replays and closed portfolios get none, and dividends from before this version are never paid. The database gets two new tables on its first start (a copy of the old one is saved first).
+
 ## 1.5.0 (2026-11-24)
 
 New since 1.4.1:
