@@ -80,6 +80,9 @@ def _removed(basis_cents, owned, shares):
     return part if basis_cents >= 0 else -part
 
 
+EXPIRED = "Good for the day: the price wasn't reached before the close."
+
+
 def _now():
     return int(time.time())
 
@@ -283,14 +286,14 @@ def _check_short(owned, symbol, proceeds):
 
 
 def _new_order(conn, account_id, symbol, side, kind, shares, limit_cents, stop_cents, reserved, now, short=False,
-               reason=None):
+               reason=None, expires_at=None):
     if shares < 1:
         raise LedgerError("Enter at least 1 share.")
     return _rows(
         conn,
         "INSERT INTO orders (account_id, symbol, side, type, shares, limit_cents, stop_cents, reserved_cents, created_at,"
-        " short, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
-        (account_id, symbol, side, kind, shares, limit_cents, stop_cents, reserved, now, int(short), reason),
+        " short, reason, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        (account_id, symbol, side, kind, shares, limit_cents, stop_cents, reserved, now, int(short), reason, expires_at),
     )[0]
 
 
@@ -363,11 +366,14 @@ def execute_market(account_id, symbol, side, shares, price_cents, costs=Costs(),
 
 def place_order(
     account_id, symbol, side, kind, shares, limit_cents=None, stop_cents=None, ref_price_cents=None,
-    costs=Costs(), now=None, short=False,
+    costs=Costs(), now=None, short=False, expires_at=None,
 ):
     """Open an order that waits for its price: a limit, a stop, or a market order queued while the market is closed.
-    A buy holds the cash it may need and a short sale its margin."""
+    A buy holds the cash it may need and a short sale its margin. expires_at: the moment a good-for-the-day order
+    ends (see expire); without it the order stays until it fills or is cancelled."""
     now = now or _now()
+    if expires_at is not None and expires_at <= now:
+        raise LedgerError("This order would already be over: its day has ended.")
     if kind == "LIMIT" and not (limit_cents and stop_cents is None):
         raise LedgerError("A limit order needs a limit price.")
     if kind == "STOP" and not (stop_cents and limit_cents is None):
@@ -398,7 +404,8 @@ def place_order(
             _check_cash(conn, acct, symbol, reserved, short=True)
         else:
             _check_shares(conn, account_id, symbol, shares)
-        return _new_order(conn, account_id, symbol, side, kind, shares, limit_cents, stop_cents, reserved, now, short)
+        return _new_order(conn, account_id, symbol, side, kind, shares, limit_cents, stop_cents, reserved, now, short,
+                          expires_at=expires_at)
 
 
 def cancel_order(order_id, now=None):
@@ -434,6 +441,20 @@ def trigger_price(order, bar):
     if side == "SELL" and bar["low"] <= stop:
         return min(stop, bar["open"])
     return None
+
+
+def expire(now, symbols=None, account_id=None):
+    """End the good-for-the-day orders whose day is over at now, releasing what they held. Their orders were matched
+    first (a bar that began at or after the end doesn't count), so only orders that never reached their price end
+    here. symbols: only these symbols' orders. Live portfolios, or one replay's account_id. Returns the orders ended."""
+    where, params = ("o.account_id = ?", [account_id]) if account_id else ("a.replay_at IS NULL", [])
+    if symbols is not None:
+        where, params = where + f" AND o.symbol IN ({','.join('?' * len(symbols))})", [*params, *symbols]
+    with db.tx() as conn:
+        due = _rows(conn, "SELECT o.id FROM orders o JOIN accounts a ON a.id = o.account_id"
+                          f" WHERE o.status = 'OPEN' AND o.expires_at <= ? AND {where}", [now, *params])
+        return [_rows(conn, "UPDATE orders SET status = 'CANCELLED', reason = ?, closed_at = expires_at WHERE id = ?"
+                            " RETURNING *", (EXPIRED, row["id"]))[0] for row in due]
 
 
 def _reject(order, reason, now):
@@ -483,7 +504,7 @@ def _next_hit(bars, whose, tried, wait):
             continue
         for bar in bars:
             # a bar that began before the order existed may have traded before it, so it doesn't count
-            if bar["ts"] >= order["created_at"] and (price := trigger_price(order, bar)) is not None:
+            if order["created_at"] <= bar["ts"] < (order["expires_at"] or math.inf) and (price := trigger_price(order, bar)) is not None:
                 hits.append((bar["ts"], order["id"], order, price))
                 break
     for pos in db.query("SELECT p.*, (SELECT MAX(executed_at) FROM trades t WHERE t.account_id = p.account_id"

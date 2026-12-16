@@ -142,6 +142,11 @@ UPGRADES = [
     INSERT INTO settings VALUES ('dividends_from', unixepoch());
     PRAGMA user_version = 7;
     """,
+    """
+    -- a good-for-the-day order ends at the close of its session (a moment); a good-till-cancelled one has none
+    ALTER TABLE orders ADD COLUMN expires_at INTEGER;
+    PRAGMA user_version = 8;
+    """,
 ]
 
 
