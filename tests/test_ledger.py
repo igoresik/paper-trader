@@ -432,7 +432,7 @@ def test_report_card_scores_the_trader():
     closes = {T0: 1_000, T0 + 86_400: 1_200, T0 + 2 * 86_400: 900}
     card = ledger.report_card(acc, days, lambda symbol, day: closes[day])
     assert card == {"sells": 2, "wins": 1, "avg_win_cents": 850, "avg_loss_cents": -650,
-                    "commission_cents": 300, "slippage_cents": 0, "time_in_market": 2 / 3}
+                    "commission_cents": 300, "slippage_cents": 0, "time_in_market": 2 / 3, "dividends_cents": 0}
     assert ledger.max_drawdown([100_000, 99_900, 101_800, 100_200]) == 100_200 / 101_800 - 1
 
 
@@ -616,3 +616,154 @@ def test_the_database_refuses_a_basis_on_the_wrong_side_of_zero():
     acc = account()
     with pytest.raises(sqlite3.IntegrityError), db.tx() as conn:
         conn.execute("INSERT INTO positions VALUES (?, 'AAPL', -1, 50)", (acc,))
+
+
+# dividends
+
+EX = market.day_start(T0 + 86_400)  # the ex-date, the day after the first trades
+OPENED = market.session_open(EX)
+
+
+def dividend(micro, ts=EX, symbol="AAPL", tracked_from=0):
+    with db.tx() as conn:
+        conn.execute("INSERT INTO dividends (symbol, ts, amount_micro) VALUES (?, ?, ?)", (symbol, ts, micro))
+        conn.execute("UPDATE settings SET value = ? WHERE key = 'dividends_from'", (tracked_from,))
+
+
+def cash(acc):
+    return ledger.account(acc)["cash_balance_cents"]
+
+
+def test_a_long_is_credited_the_dividend_rounded_down(put_bars):
+    put_bars("AAPL", [100.0], start=T0)
+    acc = account()
+    buy(acc, 10, 1_000, now=T0)
+    dividend(257_500)  # $0.2575 a share
+    change = ledger.apply_dividends("AAPL", now=OPENED + 60)
+    assert change == [{"symbol": "AAPL", "account_id": acc, "shares": 10, "cash_cents": 257, "unpaid_cents": 0}]
+    assert cash(acc) == 100_000 - 10_000 + 257
+    assert ledger.dividends(acc)[0]["cash_cents"] == 257
+
+
+def test_a_short_pays_the_dividend_rounded_up(put_bars):
+    put_bars("AAPL", [100.0], start=T0)
+    acc = account()
+    short(acc, 10, 1_000, now=T0)
+    before = cash(acc)
+    dividend(257_500)
+    assert ledger.apply_dividends("AAPL", now=OPENED + 60)[0]["cash_cents"] == -258
+    assert cash(acc) == before - 258
+
+
+def test_a_dividend_is_applied_once(put_bars):
+    put_bars("AAPL", [100.0], start=T0)
+    acc = account()
+    buy(acc, 10, 1_000, now=T0)
+    dividend(500_000)
+    assert len(ledger.apply_dividends("AAPL", now=OPENED + 60)) == 1
+    assert ledger.apply_dividends("AAPL", now=OPENED + 120) == []
+    assert cash(acc) == 100_000 - 10_000 + 500
+    assert count("dividend_changes") == 1
+
+
+def test_only_shares_held_before_the_ex_date_open_earn_it(put_bars):
+    put_bars("AAPL", [100.0], start=T0)
+    sold_on_the_day, bought_on_the_day, held = account(), ledger.create_account("B", 100_000)["id"], ledger.create_account("C", 100_000)["id"]
+    buy(sold_on_the_day, 10, 1_000, now=T0)
+    buy(held, 10, 1_000, now=T0)
+    sell(sold_on_the_day, 10, 1_000, now=OPENED + 60)  # sold after the open: still paid, the shares were held before it
+    buy(bought_on_the_day, 10, 1_000, now=OPENED + 60)  # bought after the open: not paid
+    buy(held, 5, 1_000, now=OPENED + 120)  # more shares don't count either
+    dividend(1_000_000)
+    paid = {c["account_id"]: c["cash_cents"] for c in ledger.apply_dividends("AAPL", now=OPENED + 600)}
+    assert paid == {sold_on_the_day: 1_000, held: 1_000}
+    assert ledger.dividends(bought_on_the_day) == []
+
+
+def test_a_short_that_covered_on_the_ex_date_still_owes_it(put_bars):
+    put_bars("AAPL", [100.0], start=T0)
+    acc = account()
+    short(acc, 10, 1_000, now=T0)
+    buy(acc, 10, 1_000, now=OPENED + 60)
+    dividend(1_000_000)
+    assert ledger.apply_dividends("AAPL", now=OPENED + 600)[0]["cash_cents"] == -1_000
+
+
+def test_a_short_owes_no_more_than_the_cash_it_has(put_bars):
+    put_bars("AAPL", [100.0], start=T0)
+    acc = account(100_000)
+    short(acc, 10, 1_000, now=T0)
+    with db.tx() as conn:
+        conn.execute("UPDATE accounts SET cash_balance_cents = 300 WHERE id = ?", (acc,))
+    dividend(1_000_000)  # $1.00 a share: $10.00 owed
+    change = ledger.apply_dividends("AAPL", now=OPENED + 60)[0]
+    assert (change["cash_cents"], change["unpaid_cents"], cash(acc)) == (-300, 700, 0)
+
+
+def test_replays_and_closed_portfolios_get_no_dividend(put_bars):
+    put_bars("AAPL", [100.0], start=T0)
+    replayed, archived = account(), ledger.create_account("B", 100_000)["id"]
+    buy(replayed, 10, 1_000, now=T0)
+    buy(archived, 10, 1_000, now=T0)
+    with db.tx() as conn:
+        conn.execute("UPDATE accounts SET replay_at = ? WHERE id = ?", (T0, replayed))
+        conn.execute("UPDATE accounts SET archived_at = ? WHERE id = ?", (T0, archived))
+    dividend(1_000_000)
+    assert ledger.apply_dividends("AAPL", now=OPENED + 60) == []
+    assert (cash(replayed), cash(archived)) == (90_000, 90_000)
+
+
+@pytest.mark.parametrize("why", ["before tracking", "split", "too big", "not ex yet"])
+def test_odd_dividends_never_pay(put_bars, why):
+    put_bars("AAPL", [100.0], start=T0)  # the close before the ex-date is $100.00
+    acc = account()
+    buy(acc, 10, 1_000, now=T0)
+    dividend(150_000_000 if why == "too big" else 1_000_000, tracked_from=EX + 1 if why == "before tracking" else 0)
+    if why == "split":
+        split(EX, 2.0)
+    now = OPENED - 60 if why == "not ex yet" else OPENED + 60
+    assert ledger.apply_dividends("AAPL", now=now) == []
+    assert cash(acc) == 90_000 and count("dividend_changes") == 0
+    pending = db.query("SELECT applied_at FROM dividends")[0]["applied_at"]
+    assert (pending is None) == (why == "not ex yet")  # one that isn't ex yet waits, the rest are settled
+
+
+def test_dividends_never_create_money_and_a_second_run_changes_nothing(put_bars):
+    import random
+
+    put_bars("AAPL", [100.0], start=T0)
+    rng = random.Random(7)
+    for trial in range(60):
+        n, micro = rng.randint(1, 500), rng.randint(1, 3_000_000)
+        longer, shorter = ledger.create_account(f"L{trial}", 10_000_000)["id"], ledger.create_account(f"S{trial}", 10_000_000)["id"]
+        buy(longer, n, 1_000, now=T0)
+        short(shorter, n, 1_000, now=T0)
+        long_before, short_before = cash(longer), cash(shorter)
+        ts = EX + trial * 86_400 * 7
+        dividend(micro, ts=ts)
+        ledger.apply_dividends("AAPL", now=market.session_open(ts) + 60)
+        once = cash(longer), cash(shorter)
+        ledger.apply_dividends("AAPL", now=market.session_open(ts) + 120)
+        assert (cash(longer), cash(shorter)) == once
+        credit, debit = once[0] - long_before, short_before - once[1]
+        assert 0 <= credit * 10_000 <= n * micro  # never more than the exact amount
+        assert debit * 10_000 >= n * micro  # and a short never pays less
+        assert credit <= debit
+        for acc in (longer, shorter):
+            with db.tx() as conn:
+                conn.execute("DELETE FROM positions WHERE account_id = ?", (acc,))
+                conn.execute("UPDATE accounts SET archived_at = ? WHERE id = ?", (T0, acc))
+    assert all(a["cash_balance_cents"] >= 0 for a in db.query("SELECT cash_balance_cents FROM accounts"))
+
+
+def test_equity_curve_and_report_card_count_dividends(put_bars):
+    put_bars("AAPL", [10.0], start=T0)
+    acc = account(100_000)
+    buy(acc, 10, 1_000, now=T0 + 100)
+    dividend(1_000_000)
+    ledger.apply_dividends("AAPL", now=OPENED + 60)
+    days = [(T0, T0 + 1_000), (EX, EX + 80_000)]
+    curve = ledger.equity_curve(acc, days, lambda symbol, day: 1_000)
+    assert curve == [100_000, 101_000]  # the $1.00 a share arrives on the ex-date's close
+    assert ledger.report_card(acc, days, lambda symbol, day: 1_000)["dividends_cents"] == 1_000
+    assert ledger.portfolio(acc, lambda s: 1_000, lambda s: 1_000, T0)["total_return_cents"] == 1_000
