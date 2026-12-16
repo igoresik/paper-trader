@@ -80,6 +80,9 @@ def _removed(basis_cents, owned, shares):
     return part if basis_cents >= 0 else -part
 
 
+EXPIRED = "Good for the day: the price wasn't reached before the close."
+
+
 def _now():
     return int(time.time())
 
@@ -283,14 +286,14 @@ def _check_short(owned, symbol, proceeds):
 
 
 def _new_order(conn, account_id, symbol, side, kind, shares, limit_cents, stop_cents, reserved, now, short=False,
-               reason=None):
+               reason=None, expires_at=None):
     if shares < 1:
         raise LedgerError("Enter at least 1 share.")
     return _rows(
         conn,
         "INSERT INTO orders (account_id, symbol, side, type, shares, limit_cents, stop_cents, reserved_cents, created_at,"
-        " short, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
-        (account_id, symbol, side, kind, shares, limit_cents, stop_cents, reserved, now, int(short), reason),
+        " short, reason, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        (account_id, symbol, side, kind, shares, limit_cents, stop_cents, reserved, now, int(short), reason, expires_at),
     )[0]
 
 
@@ -363,11 +366,14 @@ def execute_market(account_id, symbol, side, shares, price_cents, costs=Costs(),
 
 def place_order(
     account_id, symbol, side, kind, shares, limit_cents=None, stop_cents=None, ref_price_cents=None,
-    costs=Costs(), now=None, short=False,
+    costs=Costs(), now=None, short=False, expires_at=None,
 ):
     """Open an order that waits for its price: a limit, a stop, or a market order queued while the market is closed.
-    A buy holds the cash it may need and a short sale its margin."""
+    A buy holds the cash it may need and a short sale its margin. expires_at: the moment a good-for-the-day order
+    ends (see expire); without it the order stays until it fills or is cancelled."""
     now = now or _now()
+    if expires_at is not None and expires_at <= now:
+        raise LedgerError("This order would already be over: its day has ended.")
     if kind == "LIMIT" and not (limit_cents and stop_cents is None):
         raise LedgerError("A limit order needs a limit price.")
     if kind == "STOP" and not (stop_cents and limit_cents is None):
@@ -398,7 +404,8 @@ def place_order(
             _check_cash(conn, acct, symbol, reserved, short=True)
         else:
             _check_shares(conn, account_id, symbol, shares)
-        return _new_order(conn, account_id, symbol, side, kind, shares, limit_cents, stop_cents, reserved, now, short)
+        return _new_order(conn, account_id, symbol, side, kind, shares, limit_cents, stop_cents, reserved, now, short,
+                          expires_at=expires_at)
 
 
 def cancel_order(order_id, now=None):
@@ -434,6 +441,20 @@ def trigger_price(order, bar):
     if side == "SELL" and bar["low"] <= stop:
         return min(stop, bar["open"])
     return None
+
+
+def expire(now, symbols=None, account_id=None):
+    """End the good-for-the-day orders whose day is over at now, releasing what they held. Their orders were matched
+    first (a bar that began at or after the end doesn't count), so only orders that never reached their price end
+    here. symbols: only these symbols' orders. Live portfolios, or one replay's account_id. Returns the orders ended."""
+    where, params = ("o.account_id = ?", [account_id]) if account_id else ("a.replay_at IS NULL", [])
+    if symbols is not None:
+        where, params = where + f" AND o.symbol IN ({','.join('?' * len(symbols))})", [*params, *symbols]
+    with db.tx() as conn:
+        due = _rows(conn, "SELECT o.id FROM orders o JOIN accounts a ON a.id = o.account_id"
+                          f" WHERE o.status = 'OPEN' AND o.expires_at <= ? AND {where}", [now, *params])
+        return [_rows(conn, "UPDATE orders SET status = 'CANCELLED', reason = ?, closed_at = expires_at WHERE id = ?"
+                            " RETURNING *", (EXPIRED, row["id"]))[0] for row in due]
 
 
 def _reject(order, reason, now):
@@ -483,7 +504,7 @@ def _next_hit(bars, whose, tried, wait):
             continue
         for bar in bars:
             # a bar that began before the order existed may have traded before it, so it doesn't count
-            if bar["ts"] >= order["created_at"] and (price := trigger_price(order, bar)) is not None:
+            if order["created_at"] <= bar["ts"] < (order["expires_at"] or math.inf) and (price := trigger_price(order, bar)) is not None:
                 hits.append((bar["ts"], order["id"], order, price))
                 break
     for pos in db.query("SELECT p.*, (SELECT MAX(executed_at) FROM trades t WHERE t.account_id = p.account_id"
@@ -593,6 +614,60 @@ def apply_splits(symbol, now=None):
     return changes
 
 
+# dividends
+
+
+def apply_dividends(symbol, now=None):
+    """Pay each dividend not applied yet to the live portfolios that held the shares before the ex-date's open:
+    a long is credited its shares times the amount, rounded down to the cent, and a short owes it, rounded up,
+    taken from cash as far as cash reaches. Trades from the ex-date's open on don't count. A dividend is left
+    unpaid when a split since its ex-date makes the share count unclear, when it is before the app began
+    tracking dividends, or when it is bigger than the share's previous close."""
+    now, changes = now or _now(), []
+    if not db.query("SELECT 1 FROM dividends WHERE symbol = ? AND applied_at IS NULL", (symbol,)):
+        return changes  # the usual case, without taking the write lock
+    with db.tx() as conn:
+        since = _rows(conn, "SELECT value FROM settings WHERE key = 'dividends_from'")
+        since = int(since[0]["value"]) if since else 0
+        for div in _rows(conn, "SELECT ts, amount_micro FROM dividends WHERE symbol = ? AND applied_at IS NULL"
+                               " ORDER BY ts", (symbol,)):
+            ts, micro, opened = div["ts"], div["amount_micro"], market.session_open(div["ts"])
+            if now < opened:
+                continue  # not ex yet
+            prev = _rows(conn, "SELECT close_cents FROM bars WHERE symbol = ? AND interval = '1d' AND ts < ?"
+                               " ORDER BY ts DESC LIMIT 1", (symbol, ts))
+            split = _rows(conn, "SELECT 1 FROM splits WHERE symbol = ? AND ts >= ?", (symbol, ts))
+            odd = split or ts < since or (prev and micro > prev[0]["close_cents"] * 10_000)
+            for acct in [] if odd else _rows(
+                    conn, "SELECT a.id, a.cash_balance_cents AS cash,"
+                          " COALESCE((SELECT shares FROM positions p WHERE p.account_id = a.id AND p.symbol = :s), 0) AS held,"
+                          " (SELECT COALESCE(SUM(CASE side WHEN 'BUY' THEN shares ELSE -shares END), 0) FROM trades t"
+                          "  WHERE t.account_id = a.id AND t.symbol = :s AND t.executed_at >= :open) AS since"
+                          " FROM accounts a WHERE a.replay_at IS NULL AND a.archived_at IS NULL", {"s": symbol, "open": opened}):
+                before = acct["held"] - acct["since"]
+                if not before:
+                    continue
+                owed = abs(before) * micro
+                if before > 0:
+                    cash, unpaid = owed // 10_000, 0
+                else:
+                    due = _ceil_div(owed, 10_000)
+                    cash, unpaid = -min(due, acct["cash"]), due - min(due, acct["cash"])
+                conn.execute("UPDATE accounts SET cash_balance_cents = cash_balance_cents + ? WHERE id = ?",
+                             (cash, acct["id"]))
+                conn.execute("INSERT INTO dividend_changes VALUES (?, ?, ?, ?, ?, ?, ?)",
+                             (acct["id"], symbol, ts, before, micro, cash, unpaid))
+                changes.append({"symbol": symbol, "account_id": acct["id"], "shares": before,
+                                "cash_cents": cash, "unpaid_cents": unpaid})
+            conn.execute("UPDATE dividends SET applied_at = ? WHERE symbol = ? AND ts = ?", (now, symbol, ts))
+    return changes
+
+
+def dividends(account_id):
+    """What dividends did to the portfolio, newest first: cash is negative for a short that paid."""
+    return db.query("SELECT * FROM dividend_changes WHERE account_id = ? ORDER BY ts DESC, symbol", (account_id,))
+
+
 # reading
 
 
@@ -697,8 +772,9 @@ def report_card(account_id, days, close_on):
     costs = db.query("SELECT COALESCE(SUM(commission_cents), 0) AS fees, COALESCE(SUM(slippage_cents), 0) AS slip"
                      " FROM trades WHERE account_id = ?", (account_id,))[0]
     invested = [held for _, held in _walk(account_id, days, close_on)]
+    paid = db.query("SELECT COALESCE(SUM(cash_cents), 0) AS n FROM dividend_changes WHERE account_id = ?", (account_id,))[0]["n"]
     return {
-        "sells": len(sold), "wins": len(wins),
+        "sells": len(sold), "wins": len(wins), "dividends_cents": paid,
         "avg_win_cents": round(sum(wins) / len(wins)) if wins else None,
         "avg_loss_cents": round(sum(losses) / len(losses)) if losses else None,
         "commission_cents": costs["fees"], "slippage_cents": costs["slip"],
@@ -714,6 +790,7 @@ def _walk(account_id, days, close_on):
     trades = db.query("SELECT symbol, side, shares, total_cents, executed_at FROM trades WHERE account_id = ?",
                       (account_id,))
     paid = db.query("SELECT * FROM split_changes WHERE account_id = ?", (account_id,))
+    dividend = db.query("SELECT ts, symbol, cash_cents FROM dividend_changes WHERE account_id = ?", (account_id,))
     replay = acct["replay_at"] is not None  # a replay trades split-adjusted prices, already on today's count
     factor = {s: (lambda ts: 1) if replay else market.split_factor(s) for s in {t["symbol"] for t in trades}}
     moves = sorted(
@@ -722,7 +799,8 @@ def _walk(account_id, days, close_on):
          (t["executed_at"], t["symbol"], -t["shares"] * factor[t["symbol"]](t["executed_at"]), t["total_cents"])
          for t in trades]
         + [(c["ts"], c["symbol"], (c["shares_after"] - c["shares_before"] * c["ratio"]) * factor[c["symbol"]](c["ts"]),
-            c["cash_cents"]) for c in paid],  # the fraction paid out
+            c["cash_cents"]) for c in paid]  # the fraction paid out
+        + [(d["ts"], d["symbol"], 0, d["cash_cents"]) for d in dividend],  # from the ex-date's day on
         key=lambda move: move[0],
     )
     values, held, cash, done, last = [], {}, acct["starting_cash_cents"], 0, {}

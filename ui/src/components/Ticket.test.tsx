@@ -142,6 +142,28 @@ describe("Ticket", () => {
     expect(ticket().queryByText(/Market closed/)).toBeNull();
   });
 
+  it("sends a limit order good for the day only when that is ticked", async () => {
+    const place = vi.spyOn(api, "placeOrder").mockResolvedValue({ id: 4, side: "BUY", type: "LIMIT", symbol: "AAPL", shares: 10,
+      limit_cents: 9_950, stop_cents: null, reserved_cents: 99_600, status: "OPEN", created_at: 1_792_416_600, expires_at: 1_792_440_000 } as never);
+    const user = show();
+    await user.click(ticket().getByRole("radio", { name: "Limit" }));
+    await user.click(ticket().getByLabelText(/Good for the day/));
+    await user.click(submit());
+    expect(place).toHaveBeenCalledWith({ account_id: 1, symbol: "AAPL", side: "BUY", type: "LIMIT", shares: 10, limit_cents: 10_003, time_in_force: "DAY" });
+  });
+
+  it("offers a day order for a market order only when it has to wait for the open", async () => {
+    const execute = vi.spyOn(api, "execute").mockResolvedValue(fill);
+    show();
+    expect(ticket().queryByLabelText(/Good for the day/)).toBeNull(); // it fills at once
+    cleanup();
+    market.live = false;
+    const closed = show();
+    await closed.click(ticket().getByLabelText(/Good for the day/));
+    await closed.click(submit());
+    expect(execute).toHaveBeenCalledWith(1, "AAPL", "BUY", 10, false, true);
+  });
+
   it("shows why the engine refused an order", async () => {
     vi.spyOn(api, "execute").mockRejectedValue(new ApiError(400, "Not enough cash: this order needs $1,002.00 and you have $900.00."));
     const user = show();

@@ -128,6 +128,10 @@ export function connect(client: QueryClient) {
       case "order":
         refresh(["portfolio"], ["orders"], ["chart", (event as unknown as Order).symbol]);
         break;
+      case "expired":
+        refresh(["portfolio"], ["orders"], ["chart", event.symbol]);
+        toast.info(`Order for ${event.symbol} ended at the close`, { description: "It was good for the day and its price wasn't reached." });
+        break;
       case "split": {
         const cash = Number(event.cash_cents);
         refresh(["portfolio"], ["orders"], ["chart", event.symbol], ["equity"]);
@@ -135,6 +139,12 @@ export function connect(client: QueryClient) {
           description: `${shares(Number(event.shares_before))} shares became ${shares(Number(event.shares_after))}`
             + (cash ? `, plus ${money(cash)} for the fraction left over` : "") + ". Open orders moved to the new share count.",
         });
+        break;
+      }
+      case "dividend": {
+        const cash = Number(event.cash_cents);
+        refresh(["portfolio"], ["dividends"], ["equity"]);
+        toast.info(`${event.symbol} dividend`, { description: cash < 0 ? `Your short paid ${money(-cash)}.` : `${money(cash)} credited to your cash.` });
         break;
       }
       case "signal":

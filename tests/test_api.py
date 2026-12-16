@@ -217,6 +217,19 @@ def test_history_downloads_as_csv(client):
     assert row[1:6] == ["AAPL", "BUY", "MARKET", "2", "150.00"]
 
 
+def test_dividends_are_listed_and_in_the_csv(client):
+    acc = open_account(client, 1_000_000)
+    market_order(client, acc, 10)
+    ex = market.day_start(int(time.time()) + 86_400)
+    with db.tx() as conn:
+        conn.execute("INSERT INTO dividend_changes VALUES (?, 'AAPL', ?, 10, 257500, 257, 0)", (acc, ex))
+    assert client.get(f"/portfolio/{acc}/dividends").json() == [
+        {"account_id": acc, "symbol": "AAPL", "ts": ex, "shares": 10, "amount_micro": 257_500, "cash_cents": 257, "unpaid_cents": 0}]
+    rows = client.get(f"/portfolio/{acc}/history.csv").text.splitlines()
+    assert rows[-1].split(",")[1:] == ["AAPL", "DIVIDEND", "", "10", "0.2575", "", "2.57", "", ""]
+    assert client.get("/portfolio/999/dividends").status_code == 404
+
+
 def test_removing_from_the_watchlist_stops_streaming_it(client, app):
     assert client.post("/watchlist", json={"symbol": "AAPL"}).status_code == 201
     assert "AAPL" in app.state.worker.watched
@@ -305,3 +318,36 @@ def test_ids_too_big_for_the_database_are_refused_not_crashed(client):
         assert getattr(client, method)(url).status_code in (404, 422), url
     r = client.post("/orders/execute", json={"account_id": big, "symbol": "AAPL", "side": "BUY", "shares": 1})
     assert r.status_code == 422
+
+
+def test_a_good_for_the_day_order_says_when_it_ends_and_gtc_is_the_default(client):
+    acc = open_account(client)
+    body = {"account_id": acc, "symbol": "AAPL", "side": "BUY", "type": "LIMIT", "shares": 1, "limit_cents": 10_000}
+    plain = client.post("/orders", json=body).json()
+    day = client.post("/orders", json={**body, "time_in_force": "DAY"}).json()
+    assert plain["expires_at"] is None
+    assert day["expires_at"] == market.next_close(int(time.time()))
+    assert client.post("/orders", json={**body, "time_in_force": "FOREVER"}).status_code == 422
+    listed = {o["id"]: o["expires_at"] for o in client.get("/orders", params={"account_id": acc}).json()}
+    assert listed == {plain["id"]: None, day["id"]: day["expires_at"]}
+
+
+def test_a_queued_market_order_can_be_good_for_the_day_and_an_instant_one_ignores_it(app, client):
+    acc = open_account(client)
+    body = {"account_id": acc, "symbol": "AAPL", "side": "BUY", "shares": 1, "time_in_force": "DAY"}
+    assert client.post("/orders/execute", json=body).status_code == 200
+    app.state.worker.fresh_price = lambda symbol: None  # market closed
+    queued = client.post("/orders/execute", json=body)
+    assert queued.status_code == 202 and queued.json()["expires_at"] == market.next_close(int(time.time()))
+
+
+def test_a_replay_order_can_be_good_for_the_day(client):
+    acc = client.post("/replays", json={"symbol": "AAPL", "start": 1_600_000_000}).json()["account"]["id"]
+    body = {"side": "BUY", "type": "LIMIT", "shares": 1, "limit_cents": 100}
+    kept = client.post(f"/replays/{acc}/orders", json=body).json()
+    day = client.post(f"/replays/{acc}/orders", json={**body, "time_in_force": "DAY"}).json()
+    assert kept["expires_at"] is None and day["expires_at"] is not None
+    state = client.post(f"/replays/{acc}/step", json={}).json()["state"]
+    assert [o["id"] for o in state["orders"]] == [kept["id"]]
+    ended = client.get("/orders", params={"account_id": acc, "status": "CANCELLED"}).json()
+    assert [(o["id"], o["reason"]) for o in ended] == [(day["id"], ledger.EXPIRED)]

@@ -29,6 +29,7 @@ Good to know:
 - The window is drawn by Microsoft Edge WebView2, which comes with Windows 10 and 11.
 - The first start after installing takes longer (Windows checks the new files); after that it opens in about two seconds.
 - Your data is kept in `%LOCALAPPDATA%\PaperTrader`. Uninstalling (Windows Settings > Apps) leaves it there, so a reinstall keeps your portfolios, and a newer version upgrades the data in place.
+- Dividends come from Yahoo's data and are paid on the ex-date, not the later pay date, with no tax withheld. Only ones that start after you update to this version are paid, and one is skipped if a split falls on or after its ex-date, or if its amount is bigger than the share's price. A short that can't cover its dividend pays what cash it has, and the rest shows as unpaid. Replays don't pay dividends, since they trade on adjusted prices.
 - When a new version is out, the top bar links to it. The check is one request to GitHub per start, and it can be switched off in Settings.
 
 ## What you can do
@@ -38,6 +39,7 @@ Good to know:
   - Orders placed while the market is closed wait for the next open, as they would at a broker.
   - Practice mode fills them at once at the last price instead.
   - Limit and stop orders fill even if the app was closed when their price came: the app replays the minutes it missed.
+  - **Good for the day:** tick it on a limit, stop or waiting market order and it ends at that session's close (4:00 pm New York) if its price wasn't reached, freeing its cash or shares. An order placed after the close or at the weekend ends at the next session's close. Without it an order stays until it fills or you cancel it. Ended orders are listed, with the reason, under Orders > Ended. If the app was closed over the close, the missed prices are matched first, so an order that did reach its price fills. The app doesn't know market holidays, so on one a day order lasts until that day's 4:00 pm anyway. Replays have it too, ending at the next day played.
 - **Short selling:** bet on a price falling. With no shares held, the ticket's Sell becomes **Sell short**, and a short is closed with **Buy back**. As US margin rules ask, the sale's money stays as collateral with half as much again from your cash. If the price rises until that collateral is only 130% of what buying back costs, the app buys the short back for you, at that price or at the open after a jump, even if the app was closed. A jump too big for your cash buys back as many shares as it can pay for. One order never goes from long to short or back.
 - **Costs:** a commission per order, a commission as a percentage of the order, and slippage. Every rounding goes against you, so the paper ledger can never create money.
 - **Charts:**
@@ -51,6 +53,7 @@ Good to know:
 - **Report card:** the honest test the model gets, applied to you: how many closed trades (sales and buy-backs) made money, average win and loss, your biggest drop, what commission and slippage cost you, how often you were in the market, and how SPY and SPY's model did over the same days.
 - **Replay:** trade a symbol's past one day at a time, seeing only the days up to the replay's date. A year takes an afternoon instead of a year, and the report card compares you with buying and holding and with the model's out-of-sample calls for the same days.
 - **Model lab:** change how the model works and test it the honest way, then pick which test drives the live signal.
+- **Dividends:** a cash dividend is credited to the shares you held before the ex-date's open, and charged to a short, as at a real broker. Amounts are rounded to the cent against you (a payout down, a payment up). They show in a Dividends list, the CSV export, the equity curve and the report card.
 - **Stock splits:** held shares, open orders and the model's record move to the new share count. A reverse split that leaves part of a share pays that part out in cash.
 - **Look:** dark or light, or follow Windows. Up and down colours can be green/red, red/green, or blue/orange for colour-blind eyes. Direction always comes with an arrow and a sign as well.
 
@@ -194,7 +197,7 @@ A price from Yahoo's stream reaches the worker, which fills any waiting order it
 | `papertrader/desktop.py` | The desktop window around the API |
 | `papertrader/schema.sql`, `papertrader/db.py` | The database, and the numbered upgrade steps that keep installed copies' data |
 | `ui/` | The React app (Vite, TypeScript, Tailwind, Lightweight Charts) |
-| `tests/` | pytest suite (ledger, market data, features, model, replay, API) |
+| `tests/` | pytest suite (ledger, market data, features, model, replay, worker, discover, db upgrades, updates, CLI, API) |
 | `PaperTrader.spec`, `installer.iss`, `build.ps1` | The Windows build |
 | `scripts/make_icon.py` | Draws `assets/icon.ico` |
 
