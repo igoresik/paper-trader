@@ -54,6 +54,7 @@ class MarketOrderIn(BaseModel):
     side: Side
     shares: Shares
     short: bool = False  # a sell may open or add to a short; without it a sell only sells shares held
+    time_in_force: Literal["GTC", "DAY"] = "GTC"  # DAY: ends at the close; a market order only waits when queued
 
 
 class OrderIn(MarketOrderIn):
@@ -83,6 +84,7 @@ class ReplayOrderIn(BaseModel):
     short: bool = False
     limit_cents: Cents | None = None
     stop_cents: Cents | None = None
+    time_in_force: Literal["GTC", "DAY"] = "GTC"
 
 
 class StepIn(BaseModel):
@@ -160,6 +162,11 @@ class Hub:
                 queue.put_nowait(event)
 
 
+def day_end(body):
+    """When a good-for-the-day order ends, or None for one that stays until cancelled."""
+    return market.next_close(int(time.time())) if body.time_in_force == "DAY" else None
+
+
 def _since(span, now=None):
     now = now or time.time()
     if span == "ytd":
@@ -196,6 +203,11 @@ def _weekly(bars):
         ts=("ts", "first"), open=("open", "first"), high=("high", "max"), low=("low", "min"),
         close=("close", "last"), volume=("volume", "sum"),
     ).set_index("ts")
+
+
+def _per_share(micro):
+    whole, rest = divmod(micro, 1_000_000)
+    return f"{whole}.{f'{rest:06d}'.rstrip('0').ljust(2, '0')}"
 
 
 def _dollars(cents):
@@ -292,6 +304,12 @@ def create_app(run_worker=True):
         ledger.account(account_id)
         return ledger.history(account_id, page, page_size, symbol and symbol.upper(), side)
 
+    @app.get("/portfolio/{account_id}/dividends", tags=["portfolio"])
+    def dividends(account_id: RowId):
+        """Dividends credited to a long position, or charged to a short one, newest first."""
+        ledger.account(account_id)
+        return ledger.dividends(account_id)
+
     @app.get("/portfolio/{account_id}/history.csv", tags=["portfolio"])
     def history_csv(account_id: RowId):
         acct = ledger.account(account_id)
@@ -299,11 +317,16 @@ def create_app(run_worker=True):
         sheet = csv.writer(out)
         sheet.writerow(["executed_at", "symbol", "side", "type", "shares", "price", "commission", "total",
                         "realized_pnl", "cash_after"])
-        for t in reversed(ledger.history(account_id, 1, 10**9)["items"]):
-            when = datetime.fromtimestamp(t["executed_at"]).astimezone().isoformat(timespec="seconds")
-            sheet.writerow([when, t["symbol"], t["side"], t["type"], t["shares"], _dollars(t["price_cents"]),
-                            _dollars(t["commission_cents"]), _dollars(t["total_cents"]),
-                            _dollars(t["realized_pnl_cents"]), _dollars(t["cash_after_cents"])])
+        rows = [(t["executed_at"], [t["symbol"], t["side"], t["type"], t["shares"], _dollars(t["price_cents"]),
+                                    _dollars(t["commission_cents"]), _dollars(t["total_cents"]),
+                                    _dollars(t["realized_pnl_cents"]), _dollars(t["cash_after_cents"])])
+                for t in reversed(ledger.history(account_id, 1, 10**9)["items"])]
+        # a dividend has no fill: the share count held is in shares, its per-share amount in price, the cash in total
+        rows += [(d["ts"], [d["symbol"], "DIVIDEND", "", d["shares"], _per_share(d["amount_micro"]),
+                            "", _dollars(d["cash_cents"]), "", ""])
+                 for d in ledger.dividends(account_id)]
+        for at, row in sorted(rows, key=lambda r: r[0]):
+            sheet.writerow([datetime.fromtimestamp(at).astimezone().isoformat(timespec="seconds"), *row])
         name = re.sub(r"[^a-z0-9]+", "-", acct["name"].lower()).strip("-") or "portfolio"
         return Response(out.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="paper-trader-{name}.csv"'})
@@ -342,7 +365,8 @@ def create_app(run_worker=True):
     @app.post("/replays/{account_id}/orders", status_code=201, tags=["replay"])
     def replay_order(account_id: RowId, body: ReplayOrderIn):
         """Placed after the day's close: a market order fills at the next open, limits and stops when reached."""
-        return replay.order(account_id, body.side, body.type, body.shares, body.limit_cents, body.stop_cents, body.short)
+        return replay.order(account_id, body.side, body.type, body.shares, body.limit_cents, body.stop_cents, body.short,
+                            body.time_in_force == "DAY")
 
     @app.post("/replays/{account_id}/step", tags=["replay"])
     def replay_step(account_id: RowId, body: StepIn):
@@ -408,7 +432,8 @@ def create_app(run_worker=True):
             if last is None:
                 raise market.MarketError(f"There is no price for {symbol} yet. Try again in a moment.")
             order = ledger.place_order(body.account_id, symbol, body.side, "MARKET", body.shares,
-                                       ref_price_cents=last, costs=costs, short=body.short)
+                                       ref_price_cents=last, costs=costs, short=body.short,
+                                       expires_at=day_end(body))
             worker.orders_changed()
             worker.watch(symbol)
             hub.publish(tagged("order", order))
@@ -427,7 +452,7 @@ def create_app(run_worker=True):
         worker.check_splits(symbol)
         order = ledger.place_order(body.account_id, symbol, body.side, body.type, body.shares, body.limit_cents,
                                    body.stop_cents, ref_price_cents=worker.price(symbol), costs=settings.costs(),
-                                   short=body.short)
+                                   short=body.short, expires_at=day_end(body))
         worker.orders_changed()
         worker.watch(symbol)
         hub.publish(tagged("order", order))

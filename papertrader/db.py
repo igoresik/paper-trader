@@ -116,6 +116,37 @@ UPGRADES = [
     ALTER TABLE orders ADD COLUMN short INTEGER NOT NULL DEFAULT 0 CHECK (short IN (0, 1));
     PRAGMA user_version = 6;
     """,
+    """
+    -- cash dividends Yahoo marks on the ex-date (the first day a buyer no longer gets them); amount_micro is dollars
+    -- per share in millionths, since a dividend isn't a whole number of cents
+    CREATE TABLE dividends (
+        symbol TEXT NOT NULL,
+        ts INTEGER NOT NULL, -- start of the ex-date
+        amount_micro INTEGER NOT NULL CHECK (amount_micro > 0),
+        applied_at INTEGER,
+        PRIMARY KEY (symbol, ts)
+    ) WITHOUT ROWID;
+    -- what each dividend did to a portfolio: shares is negative for a short, which owes it; unpaid_cents is what
+    -- a short owed beyond its cash
+    CREATE TABLE dividend_changes (
+        account_id INTEGER NOT NULL REFERENCES accounts (id),
+        symbol TEXT NOT NULL,
+        ts INTEGER NOT NULL,
+        shares INTEGER NOT NULL CHECK (shares != 0),
+        amount_micro INTEGER NOT NULL,
+        cash_cents INTEGER NOT NULL,
+        unpaid_cents INTEGER NOT NULL CHECK (unpaid_cents >= 0),
+        PRIMARY KEY (account_id, symbol, ts)
+    ) WITHOUT ROWID;
+    -- dividends from before this upgrade were never tracked, so none of them is paid out afterwards
+    INSERT INTO settings VALUES ('dividends_from', unixepoch());
+    PRAGMA user_version = 7;
+    """,
+    """
+    -- a good-for-the-day order ends at the close of its session (a moment); a good-till-cancelled one has none
+    ALTER TABLE orders ADD COLUMN expires_at INTEGER;
+    PRAGMA user_version = 8;
+    """,
 ]
 
 

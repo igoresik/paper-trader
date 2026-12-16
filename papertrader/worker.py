@@ -128,11 +128,13 @@ class Worker:
         for symbol in sorted(self.symbols()):
             await self._run(self.update_history, symbol)
         await self._run(self.seed, "5d")
+        await self._run(self.expire_orders)
         last = None
         while True:
             await self._run(self.update_context)
             for symbol in sorted(self.symbols()):
                 await self._run(self.update_history, symbol)
+            await self._run(self.expire_orders)
             if (now := self.status()) != last:
                 self.publish({"type": "status", **now})
                 last = now
@@ -190,17 +192,21 @@ class Worker:
             self.publish({"type": "split", **change})
         if changes or db.query("SELECT 1 FROM orders WHERE symbol = ? AND status = 'OPEN'", (symbol,)):
             self.orders_changed()
+        for change in ledger.apply_dividends(symbol):
+            self.publish({"type": "dividend", **change})
 
     # prices
 
     def seed(self, period="1d", symbols=None):
         """Prices and the current session's minutes before the stream says anything, then fill any open orders
-        whose price was reached while the app was closed or the stream was down."""
+        whose price was reached while the app was closed or the stream was down. Returns the symbols it had prices for."""
         self.orders_changed()
         bars = market.intraday(sorted(symbols or self.symbols()), period)
+        covered = set()
         for symbol, rows in bars.items():
             if not rows:
                 continue
+            covered.add(symbol)
             day = market.day_start(rows[-1]["ts"])
             today = [r for r in rows if r["ts"] >= day]
             self.minutes[symbol] = {r["ts"]: [r["open"], r["high"], r["low"], r["close"], r["volume"]] for r in today}
@@ -212,6 +218,21 @@ class Worker:
             if symbol in self.with_orders:
                 self.match(symbol, self._catch_up_bars(symbol, rows))
         self.publish({"type": "quotes", "quotes": list(self.quotes.values())})
+        return covered
+
+    def expire_orders(self):
+        """End the good-for-the-day orders whose close has passed. Each symbol's prices are fetched and matched first,
+        so an order whose price was reached before the close fills instead, even if the app was closed over it. A
+        symbol Yahoo has no prices for now is left for the next round."""
+        cutoff = int(time.time()) - market.SETTLE  # Yahoo finalises the last bars a few minutes after the close
+        due = db.query("SELECT DISTINCT o.symbol FROM orders o JOIN accounts a ON a.id = o.account_id"
+                       " WHERE o.status = 'OPEN' AND o.expires_at <= ? AND a.replay_at IS NULL", (cutoff,))
+        if not due:
+            return
+        covered = self.seed("5d", [row["symbol"] for row in due])
+        for order in ledger.expire(cutoff, covered):
+            self.publish(tagged("expired", order))
+        self.orders_changed()
 
     def _prev_close(self, symbol, day):
         rows = db.query(

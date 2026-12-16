@@ -73,6 +73,8 @@ export interface Order {
   reserved_cents: number;
   /** 1: a sell that may open or add to a short */
   short?: number;
+  /** the moment a good-for-the-day order ends, or null for one that stays until cancelled */
+  expires_at?: number | null;
   status: "OPEN" | "FILLED" | "CANCELLED" | "REJECTED";
   reason: string | null;
   created_at: number;
@@ -280,6 +282,21 @@ export interface Equity {
   benchmark_index: (number | null)[];
 }
 
+export interface Dividend {
+  account_id: number;
+  symbol: string;
+  /** the ex-date's day start */
+  ts: number;
+  /** negative for a short */
+  shares: number;
+  /** dollars a share, in millionths */
+  amount_micro: number;
+  /** credited, or negative when a short paid it */
+  cash_cents: number;
+  /** what a short owed beyond its cash */
+  unpaid_cents: number;
+}
+
 export interface ReportBase {
   sells: number;
   wins: number;
@@ -300,6 +317,8 @@ export interface ReportBase {
 
 export interface ReportCard extends ReportBase {
   spy_return: number | null;
+  /** dividends received minus dividends a short paid */
+  dividends_cents: number;
 }
 
 export interface ReplayState {
@@ -410,12 +429,13 @@ export const api = {
       "GET",
       `/portfolio/${id}/history${q({ page, page_size: pageSize, symbol: symbol || undefined, side })}`,
     ),
+  dividends: (id: number) => call<Dividend[]>("GET", `/portfolio/${id}/dividends`),
   historyCsvUrl: (id: number) => `/portfolio/${id}/history.csv`,
   equity: (id: number, range: string) => call<Equity>("GET", `/portfolio/${id}/equity${q({ range })}`),
   report: (id: number) => call<ReportCard>("GET", `/portfolio/${id}/report`),
-  execute: (accountId: number, symbol: string, side: Side, shares: number, short = false) =>
-    call<Trade | Order>("POST", "/orders/execute", { account_id: accountId, symbol, side, shares, short }),
-  placeOrder: (body: { account_id: number; symbol: string; side: Side; type: "LIMIT" | "STOP"; shares: number; limit_cents?: number; stop_cents?: number; short?: boolean }) =>
+  execute: (accountId: number, symbol: string, side: Side, shares: number, short = false, day = false) =>
+    call<Trade | Order>("POST", "/orders/execute", { account_id: accountId, symbol, side, shares, short, ...(day ? { time_in_force: "DAY" } : {}) }),
+  placeOrder: (body: { account_id: number; symbol: string; side: Side; type: "LIMIT" | "STOP"; shares: number; limit_cents?: number; stop_cents?: number; short?: boolean; time_in_force?: "DAY" }) =>
     call<Order>("POST", "/orders", body),
   orders: (accountId: number, status = "OPEN") => call<Order[]>("GET", `/orders${q({ account_id: accountId, status })}`),
   cancelOrder: (id: number) => call<Order>("DELETE", `/orders/${id}`),
@@ -440,7 +460,7 @@ export const api = {
   startReplay: (symbol: string, start: number, cash: number) =>
     call<ReplayState>("POST", "/replays", { symbol, start, starting_cash_cents: cash }),
   replay: (id: number) => call<ReplayState>("GET", `/replays/${id}`),
-  replayOrder: (id: number, body: { side: Side; type: OrderType; shares: number; limit_cents?: number; stop_cents?: number; short?: boolean }) =>
+  replayOrder: (id: number, body: { side: Side; type: OrderType; shares: number; limit_cents?: number; stop_cents?: number; short?: boolean; time_in_force?: "DAY" }) =>
     call<Order>("POST", `/replays/${id}/orders`, body),
   stepReplay: (id: number, days: number) => call<{ fills: Trade[]; state: ReplayState }>("POST", `/replays/${id}/step`, { days }),
   closeReplay: (id: number) => call<void>("DELETE", `/replays/${id}`),

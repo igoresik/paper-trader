@@ -133,6 +133,17 @@ def session_close(ts):
     return int(datetime.combine(datetime.fromtimestamp(ts, NY).date(), CLOSE, NY).timestamp())
 
 
+def next_close(ts):
+    """The close of the session ts is in or waiting for: that day's 16:00 while it hasn't passed, else the next
+    weekday's. Holidays aren't known, so one counts as a session."""
+    day = datetime.fromtimestamp(ts, NY).date()
+    if day.weekday() >= 5 or ts >= session_close(ts):
+        day += timedelta(days=1)
+        while day.weekday() >= 5:
+            day += timedelta(days=1)
+    return int(datetime.combine(day, CLOSE, NY).timestamp())
+
+
 def is_complete(ts, interval, now):
     end = min(ts + (3_600 if interval == "1h" else 86_400), session_close(ts))
     return now >= end + SETTLE
@@ -188,6 +199,7 @@ def refresh(symbol, interval="1d", now=None):
         conn.execute("DELETE FROM bars WHERE symbol = ? AND interval = ?", (symbol, interval))
         conn.executemany("INSERT INTO bars VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
         _keep_splits(conn, symbol, frame)
+        _keep_dividends(conn, symbol, frame)
         conn.execute(
             "INSERT INTO fetches VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET fetched_at = excluded.fetched_at",
             (symbol, interval, now),
@@ -206,11 +218,23 @@ def _keep_splits(conn, symbol, frame):
         )
 
 
+def _keep_dividends(conn, symbol, frame):
+    """Yahoo marks a cash dividend on its ex-date, in dollars per share; it's stored once, in millionths of a dollar."""
+    if "Dividends" in frame:
+        conn.executemany(
+            "INSERT OR IGNORE INTO dividends (symbol, ts, amount_micro) VALUES (?, ?, ?)",
+            [(symbol, day_start(int(at.timestamp())), micro)
+             for at, amount in frame["Dividends"].items()
+             if amount and not pd.isna(amount) and (micro := round(float(amount) * 1_000_000)) > 0],
+        )
+
+
 def check_splits(symbol):
-    """The last few days' splits. A split takes effect at the open, long before that day's bar is complete."""
+    """The last few days' splits and dividends. A split takes effect at the open, long before that day's bar is complete."""
     frame = _history(_ticker(symbol), symbol, period="5d", interval="1d", auto_adjust=False, actions=True)
     with db.tx() as conn:
         _keep_splits(conn, symbol, frame)
+        _keep_dividends(conn, symbol, frame)
 
 
 def split_factor(symbol):

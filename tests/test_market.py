@@ -198,3 +198,31 @@ def test_refresh_skips_a_bar_with_a_missing_open(monkeypatch):
     serve(monkeypatch, frame)
     assert market.refresh("spy", "1d", now=ny(2026, 10, 16, 15)) == 2
     assert closes() == [10_000, 10_200]
+
+
+def test_refresh_keeps_the_dividends_yahoo_marks_once(monkeypatch):
+    serve(monkeypatch, daily(["2026-10-13", "2026-10-14", "2026-10-15"], [100.0, 99.0, 99.5])
+          .assign(Dividends=[0.0, 0.2575, float("nan")]))
+    market.refresh("SPY", "1d", now=ny(2026, 10, 20, 12))
+    market.refresh("SPY", "1d", now=ny(2026, 10, 20, 13))
+    assert db.query("SELECT symbol, ts, amount_micro, applied_at FROM dividends") == [
+        {"symbol": "SPY", "ts": ny(2026, 10, 14), "amount_micro": 257_500, "applied_at": None}
+    ]
+
+
+def test_check_splits_also_picks_up_a_dividend_on_the_ex_date(monkeypatch):
+    serve(monkeypatch, daily(["2026-10-14"], [99.0]).assign(Dividends=[0.5]))
+    market.check_splits("SPY")
+    assert db.query("SELECT ts, amount_micro FROM dividends") == [{"ts": ny(2026, 10, 14), "amount_micro": 500_000}]
+
+def test_a_good_for_the_day_order_ends_at_the_close_of_the_session_it_is_in_or_waiting_for():
+    close_mon, close_tue = ny(2026, 10, 19, 16), ny(2026, 10, 20, 16)
+    assert market.next_close(ny(2026, 10, 19, 9, 45)) == close_mon
+    assert market.next_close(ny(2026, 10, 19, 2)) == close_mon  # before the open: that day's session
+    assert market.next_close(ny(2026, 10, 19, 15, 59, 59)) == close_mon
+    assert market.next_close(close_mon) == close_tue  # at the close it is over
+    assert market.next_close(ny(2026, 10, 19, 18)) == close_tue  # after hours: the next session
+    assert market.next_close(ny(2026, 10, 23, 17)) == ny(2026, 10, 26, 16)  # Friday evening: Monday
+    assert market.next_close(ny(2026, 10, 24, 11)) == ny(2026, 10, 26, 16)  # Saturday
+    assert market.next_close(ny(2026, 10, 25, 11)) == ny(2026, 10, 26, 16)  # Sunday
+    assert market.next_close(ny(2026, 10, 31, 22)) == ny(2026, 11, 2, 16)  # the clocks change on Sunday night
