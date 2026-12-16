@@ -217,6 +217,19 @@ def test_history_downloads_as_csv(client):
     assert row[1:6] == ["AAPL", "BUY", "MARKET", "2", "150.00"]
 
 
+def test_dividends_are_listed_and_in_the_csv(client):
+    acc = open_account(client, 1_000_000)
+    market_order(client, acc, 10)
+    ex = market.day_start(int(time.time()) + 86_400)
+    with db.tx() as conn:
+        conn.execute("INSERT INTO dividend_changes VALUES (?, 'AAPL', ?, 10, 257500, 257, 0)", (acc, ex))
+    assert client.get(f"/portfolio/{acc}/dividends").json() == [
+        {"account_id": acc, "symbol": "AAPL", "ts": ex, "shares": 10, "amount_micro": 257_500, "cash_cents": 257, "unpaid_cents": 0}]
+    rows = client.get(f"/portfolio/{acc}/history.csv").text.splitlines()
+    assert rows[-1].split(",")[1:] == ["AAPL", "DIVIDEND", "", "10", "0.2575", "", "2.57", "", ""]
+    assert client.get("/portfolio/999/dividends").status_code == 404
+
+
 def test_removing_from_the_watchlist_stops_streaming_it(client, app):
     assert client.post("/watchlist", json={"symbol": "AAPL"}).status_code == 201
     assert "AAPL" in app.state.worker.watched

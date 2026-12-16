@@ -198,6 +198,11 @@ def _weekly(bars):
     ).set_index("ts")
 
 
+def _per_share(micro):
+    whole, rest = divmod(micro, 1_000_000)
+    return f"{whole}.{f'{rest:06d}'.rstrip('0').ljust(2, '0')}"
+
+
 def _dollars(cents):
     if cents is None:
         return ""
@@ -292,6 +297,12 @@ def create_app(run_worker=True):
         ledger.account(account_id)
         return ledger.history(account_id, page, page_size, symbol and symbol.upper(), side)
 
+    @app.get("/portfolio/{account_id}/dividends", tags=["portfolio"])
+    def dividends(account_id: RowId):
+        """Dividends credited to a long position, or charged to a short one, newest first."""
+        ledger.account(account_id)
+        return ledger.dividends(account_id)
+
     @app.get("/portfolio/{account_id}/history.csv", tags=["portfolio"])
     def history_csv(account_id: RowId):
         acct = ledger.account(account_id)
@@ -299,11 +310,16 @@ def create_app(run_worker=True):
         sheet = csv.writer(out)
         sheet.writerow(["executed_at", "symbol", "side", "type", "shares", "price", "commission", "total",
                         "realized_pnl", "cash_after"])
-        for t in reversed(ledger.history(account_id, 1, 10**9)["items"]):
-            when = datetime.fromtimestamp(t["executed_at"]).astimezone().isoformat(timespec="seconds")
-            sheet.writerow([when, t["symbol"], t["side"], t["type"], t["shares"], _dollars(t["price_cents"]),
-                            _dollars(t["commission_cents"]), _dollars(t["total_cents"]),
-                            _dollars(t["realized_pnl_cents"]), _dollars(t["cash_after_cents"])])
+        rows = [(t["executed_at"], [t["symbol"], t["side"], t["type"], t["shares"], _dollars(t["price_cents"]),
+                                    _dollars(t["commission_cents"]), _dollars(t["total_cents"]),
+                                    _dollars(t["realized_pnl_cents"]), _dollars(t["cash_after_cents"])])
+                for t in reversed(ledger.history(account_id, 1, 10**9)["items"])]
+        # a dividend has no fill: the share count held is in shares, its per-share amount in price, the cash in total
+        rows += [(d["ts"], [d["symbol"], "DIVIDEND", "", d["shares"], _per_share(d["amount_micro"]),
+                            "", _dollars(d["cash_cents"]), "", ""])
+                 for d in ledger.dividends(account_id)]
+        for at, row in sorted(rows, key=lambda r: r[0]):
+            sheet.writerow([datetime.fromtimestamp(at).astimezone().isoformat(timespec="seconds"), *row])
         name = re.sub(r"[^a-z0-9]+", "-", acct["name"].lower()).strip("-") or "portfolio"
         return Response(out.getvalue(), media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="paper-trader-{name}.csv"'})
