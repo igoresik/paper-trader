@@ -318,3 +318,36 @@ def test_ids_too_big_for_the_database_are_refused_not_crashed(client):
         assert getattr(client, method)(url).status_code in (404, 422), url
     r = client.post("/orders/execute", json={"account_id": big, "symbol": "AAPL", "side": "BUY", "shares": 1})
     assert r.status_code == 422
+
+
+def test_a_good_for_the_day_order_says_when_it_ends_and_gtc_is_the_default(client):
+    acc = open_account(client)
+    body = {"account_id": acc, "symbol": "AAPL", "side": "BUY", "type": "LIMIT", "shares": 1, "limit_cents": 10_000}
+    plain = client.post("/orders", json=body).json()
+    day = client.post("/orders", json={**body, "time_in_force": "DAY"}).json()
+    assert plain["expires_at"] is None
+    assert day["expires_at"] == market.next_close(int(time.time()))
+    assert client.post("/orders", json={**body, "time_in_force": "FOREVER"}).status_code == 422
+    listed = {o["id"]: o["expires_at"] for o in client.get("/orders", params={"account_id": acc}).json()}
+    assert listed == {plain["id"]: None, day["id"]: day["expires_at"]}
+
+
+def test_a_queued_market_order_can_be_good_for_the_day_and_an_instant_one_ignores_it(app, client):
+    acc = open_account(client)
+    body = {"account_id": acc, "symbol": "AAPL", "side": "BUY", "shares": 1, "time_in_force": "DAY"}
+    assert client.post("/orders/execute", json=body).status_code == 200
+    app.state.worker.fresh_price = lambda symbol: None  # market closed
+    queued = client.post("/orders/execute", json=body)
+    assert queued.status_code == 202 and queued.json()["expires_at"] == market.next_close(int(time.time()))
+
+
+def test_a_replay_order_can_be_good_for_the_day(client):
+    acc = client.post("/replays", json={"symbol": "AAPL", "start": 1_600_000_000}).json()["account"]["id"]
+    body = {"side": "BUY", "type": "LIMIT", "shares": 1, "limit_cents": 100}
+    kept = client.post(f"/replays/{acc}/orders", json=body).json()
+    day = client.post(f"/replays/{acc}/orders", json={**body, "time_in_force": "DAY"}).json()
+    assert kept["expires_at"] is None and day["expires_at"] is not None
+    state = client.post(f"/replays/{acc}/step", json={}).json()["state"]
+    assert [o["id"] for o in state["orders"]] == [kept["id"]]
+    ended = client.get("/orders", params={"account_id": acc, "status": "CANCELLED"}).json()
+    assert [(o["id"], o["reason"]) for o in ended] == [(day["id"], ledger.EXPIRED)]

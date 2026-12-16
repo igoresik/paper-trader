@@ -27,8 +27,9 @@ def start(symbol, start_ts, cash):
     return state(ledger.open_replay(symbol, first["ts"], cash)["id"])
 
 
-def order(account_id, side, kind, shares, limit_cents=None, stop_cents=None, short=False):
-    """An order placed after the clock's close. A market order fills at the next day's open."""
+def order(account_id, side, kind, shares, limit_cents=None, stop_cents=None, short=False, day=False):
+    """An order placed after the clock's close. A market order fills at the next day's open. day: it ends at the
+    close of the next day played."""
     acct = _replay(account_id)
     if acct["archived_at"] is not None:
         raise ledger.Conflict("This replay was closed.")
@@ -36,9 +37,13 @@ def order(account_id, side, kind, shares, limit_cents=None, stop_cents=None, sho
     if not played:
         raise ledger.Conflict(f"{acct['replay_symbol']}'s prices for this replay are gone, so it can't take orders.")
     close = played[0]["close"]
+    expires_at = None
+    if day:
+        ahead = _bars(acct["replay_symbol"], acct["replay_at"])[:1]
+        expires_at = market.session_close(ahead[0]["ts"]) if ahead else market.next_close(market.session_close(acct["replay_at"]))
     return ledger.place_order(account_id, acct["replay_symbol"], side, kind, shares, limit_cents, stop_cents,
                               ref_price_cents=close, costs=settings.costs(), now=market.session_close(acct["replay_at"]),
-                              short=short)
+                              short=short, expires_at=expires_at)
 
 
 def step(account_id, days=1):
@@ -49,6 +54,7 @@ def step(account_id, days=1):
     events = []
     for bar in _bars(acct["replay_symbol"], acct["replay_at"])[:days]:
         events += ledger.match(acct["replay_symbol"], [bar], settings.costs(), account_id=account_id)
+        ledger.expire(market.session_close(bar["ts"]), account_id=account_id)
         ledger.move_replay_clock(account_id, bar["ts"])
     return events
 
