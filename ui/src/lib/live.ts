@@ -128,6 +128,10 @@ export function connect(client: QueryClient) {
       case "order":
         refresh(["portfolio"], ["orders"], ["chart", (event as unknown as Order).symbol]);
         break;
+      case "expired":
+        refresh(["portfolio"], ["orders"], ["chart", event.symbol]);
+        toast.info(`Order for ${event.symbol} ended at the close`, { description: "It was good for the day and its price wasn't reached." });
+        break;
       case "split": {
         const cash = Number(event.cash_cents);
         refresh(["portfolio"], ["orders"], ["chart", event.symbol], ["equity"]);

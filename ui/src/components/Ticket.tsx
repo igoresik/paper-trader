@@ -36,6 +36,7 @@ export function Ticket({ portfolio, lastPrice }: { portfolio: Portfolio | undefi
   const [qty, setQty] = useState("10");
   const [amount, setAmount] = useState("1000");
   const [limit, setLimit] = useState("");
+  const [day, setDay] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [receipt, setReceipt] = useState<Trade | Order | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -86,7 +87,7 @@ export function Ticket({ portfolio, lastPrice }: { portfolio: Portfolio | undefi
   }, [confirming]);
 
   // a confirmation is for one exact order: changing anything asks again
-  useEffect(() => setConfirming(false), [side, qty, amount, limit, mode]);
+  useEffect(() => setConfirming(false), [side, qty, amount, limit, mode, day]);
 
   // B and S pick the side, unless someone is typing
   useEffect(() => {
@@ -100,15 +101,20 @@ export function Ticket({ portfolio, lastPrice }: { portfolio: Portfolio | undefi
     return () => removeEventListener("keydown", key);
   }, []);
 
+  // a market order that fills at once has no day to last; a queued one, a limit and a stop do
+  const waits = type !== "MARKET" || !status.live;
+  const forTheDay = day && waits;
+
   const send = useMutation({
     mutationFn: async () => {
       if (!accountId) throw new ApiError(400, "Open a portfolio first.");
-      if (type === "MARKET") return api.execute(accountId, symbol, side, n, shorting);
+      if (type === "MARKET") return forTheDay ? api.execute(accountId, symbol, side, n, shorting, true) : api.execute(accountId, symbol, side, n, shorting);
       const price = parseCents(limit)!;
       return api.placeOrder({
         account_id: accountId, symbol, side, type, shares: n,
         ...(type === "LIMIT" ? { limit_cents: price } : { stop_cents: price }),
         ...(shorting ? { short: true } : {}),
+        ...(forTheDay ? { time_in_force: "DAY" as const } : {}),
       });
     },
     onSuccess: (result) => {
@@ -261,6 +267,15 @@ export function Ticket({ portfolio, lastPrice }: { portfolio: Portfolio | undefi
             <div className="flex justify-between font-medium"><dt>Estimated {side === "BUY" ? "cost" : "proceeds"}</dt><dd className="num">{est ? money(est.total) : "—"}</dd></div>
           </dl>
 
+          {waits && (
+            <label className="flex items-start gap-2 text-xs text-paper-ink/80">
+              <input type="checkbox" className="mt-0.5" checked={day} onChange={(e) => setDay(e.target.checked)} />
+              <span>
+                Good for the day
+                <span className="block text-paper-ink/60">{day ? "Ends at the close (4:00 pm New York) if its price isn't reached, and its cash is free again." : "Otherwise it waits until it fills or you cancel it."}</span>
+              </span>
+            </label>
+          )}
           {buyIn ? (
             <p className="text-xs text-paper-ink/75">
               If the price rises to about {money(buyIn)}, the app buys the short back for you, while the collateral still covers it.
