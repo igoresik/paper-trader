@@ -137,6 +137,12 @@ export function connect(client: QueryClient) {
         });
         break;
       }
+      case "dividend": {
+        const cash = Number(event.cash_cents);
+        refresh(["portfolio"], ["dividends"], ["equity"]);
+        toast.info(`${event.symbol} dividend`, { description: cash < 0 ? `Your short paid ${money(-cash)}.` : `${money(cash)} credited to your cash.` });
+        break;
+      }
       case "signal":
       case "history":
         refresh(["watchlist"], ["signal", event.symbol], ["chart", event.symbol]);

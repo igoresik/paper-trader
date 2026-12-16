@@ -10,7 +10,7 @@ import { Button, Change, cx, Empty, Input, Segmented } from "../components/ui";
 import { useDesk } from "../desk";
 import { api, type Portfolio, type Side } from "../lib/api";
 import { useDebounced } from "../lib/debounce";
-import { dateTime, marketDay, money, percent, price, shares } from "../lib/format";
+import { dateTime, held, marketDay, money, percent, price, shares } from "../lib/format";
 
 function Figure({ label, children, big }: { label: string; children: React.ReactNode; big?: boolean }) {
   return (
@@ -164,6 +164,41 @@ function History({ accountId }: { accountId: number }) {
   );
 }
 
+function Dividends({ accountId }: { accountId: number }) {
+  const { data } = useQuery({ queryKey: ["dividends", accountId], queryFn: () => api.dividends(accountId) });
+  if (!data?.length) return null;
+  const net = data.reduce((sum, d) => sum + d.cash_cents, 0);
+  return (
+    <section aria-labelledby="dividends-title">
+      <h2 id="dividends-title" className="mb-2 text-[13px] font-semibold">
+        Dividends <span className="font-normal text-ink-2">credited to longs, charged to shorts, {money(net, { sign: true })} in all</span>
+      </h2>
+      <table className="w-full">
+        <thead className="text-[11px] text-ink-3">
+          <tr className="[&>th]:px-3 [&>th]:py-1.5 [&>th]:font-medium">
+            <th className="text-left">Ex-date</th><th className="text-left">Symbol</th><th className="text-right">Shares</th>
+            <th className="text-right">Per share</th><th className="text-right">Cash</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.map((d) => (
+            <tr key={`${d.symbol}-${d.ts}`} className="border-t border-rule [&>td]:px-3 [&>td]:py-1.5">
+              <td className="text-ink-2">{marketDay(d.ts)}</td>
+              <td className="font-semibold">{d.symbol}</td>
+              <td className="num text-right">{held(d.shares)}</td>
+              <td className="num text-right">${(d.amount_micro / 1_000_000).toFixed(4).replace(/0{1,2}$/, "")}</td>
+              <td className="text-right">
+                <Change cents={d.cash_cents}>{money(d.cash_cents, { sign: true })}</Change>
+                {d.unpaid_cents ? <span className="ml-2 text-[11px] text-ink-3">{money(d.unpaid_cents)} unpaid, no cash left</span> : null}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
 export function PortfolioView({ portfolio }: { portfolio: Portfolio | undefined }) {
   const { accountId } = useDesk();
   const totals = useLiveTotals(portfolio);
@@ -190,6 +225,7 @@ export function PortfolioView({ portfolio }: { portfolio: Portfolio | undefined 
           <h2 id="positions-title" className="mb-2 text-[13px] font-semibold">Positions</h2>
           <PositionsTable portfolio={portfolio} wide />
         </section>
+        <Dividends accountId={accountId} />
         <History accountId={accountId} />
       </div>
     </div>
