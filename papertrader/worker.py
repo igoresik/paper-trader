@@ -190,6 +190,8 @@ class Worker:
             self.publish({"type": "split", **change})
         if changes or db.query("SELECT 1 FROM orders WHERE symbol = ? AND status = 'OPEN'", (symbol,)):
             self.orders_changed()
+        for change in ledger.apply_dividends(symbol):
+            self.publish({"type": "dividend", **change})
 
     # prices
 

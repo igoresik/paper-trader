@@ -180,3 +180,17 @@ def test_a_reset_portfolio_no_longer_streams_its_symbols():
     assert "AAPL" in Worker(lambda event: None).symbols()
     ledger.reset_account(acc, 100_000)
     assert "AAPL" not in Worker(lambda event: None).symbols()
+
+
+def test_a_dividend_is_paid_once_even_if_the_worker_runs_twice():
+    acc = ledger.create_account("Main", 100_000)["id"]
+    ledger.execute_market(acc, "AAPL", "BUY", 10, 9_500, now=OPEN - 86_400)
+    with db.tx() as conn:
+        conn.execute("INSERT INTO dividends (symbol, ts, amount_micro) VALUES ('AAPL', ?, 500000)", (market.day_start(OPEN),))
+        conn.execute("UPDATE settings SET value = 0 WHERE key = 'dividends_from'")
+    events = []
+    worker = Worker(events.append)
+    worker.apply_splits("AAPL")
+    worker.apply_splits("AAPL")
+    assert [(e["type"], e["cash_cents"]) for e in events] == [("dividend", 500)]
+    assert ledger.account(acc)["cash_balance_cents"] == 100_000 - 95_000 + 500
