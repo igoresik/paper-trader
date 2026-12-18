@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from . import __version__, db, discover, features, ledger, market, model, replay, settings
+from . import __version__, db, discover, features, ledger, market, model, replay, reports, settings
 from .worker import Worker, tagged
 
 Side = Literal["BUY", "SELL"]
@@ -99,6 +99,7 @@ class SettingsIn(BaseModel):
     practice_mode: bool | None = None
     confirm_orders: bool | None = None
     check_updates: bool | None = None
+    send_error_reports: bool | None = None
     theme: Literal["system", "dark", "light"] | None = None
     updown: Literal["green-red", "red-green", "blue-orange"] | None = None
     account_id: Annotated[int, Field(le=MAX_ID)] | None = None
@@ -239,6 +240,7 @@ def create_app(run_worker=True):
         "Money is in whole cents. Educational, not financial advice.",
     )
     app.state.worker, app.state.hub = worker, hub
+    reports.install()
     # another website can point its own domain at 127.0.0.1; only answer requests addressed to this computer
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts)
 
@@ -682,6 +684,19 @@ def create_app(run_worker=True):
             if ledger.account(changes["account_id"])["archived_at"] is not None:
                 raise ledger.Conflict("That portfolio was reset, so it can't be the one you trade in.")
         return settings.update(changes)
+
+    class WindowError(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        name: Annotated[str, Field(max_length=60)]
+        message: Annotated[str, Field(max_length=200)] = ""
+        source: Annotated[str, Field(max_length=200)] = ""
+        line: Annotated[int, Field(ge=0, le=10_000_000)] = 0
+        column: Annotated[int, Field(ge=0, le=10_000_000)] = 0
+
+    @app.post("/report-error", status_code=204, tags=["app"])
+    def report_error(body: WindowError):
+        """An error the window caught. Dropped unless error reports are switched on."""
+        reports.report_window(body.name, body.message, body.source, body.line, body.column)
 
     @app.get("/status", tags=["app"])
     def status():

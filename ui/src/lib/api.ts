@@ -358,6 +358,7 @@ export interface Settings {
   practice_mode: boolean;
   confirm_orders: boolean;
   check_updates: boolean;
+  send_error_reports: boolean;
   theme: "system" | "dark" | "light";
   updown: "green-red" | "red-green" | "blue-orange";
   account_id: number | null;

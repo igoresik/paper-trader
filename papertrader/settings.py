@@ -11,6 +11,7 @@ DEFAULTS = {
     "practice_mode": False,  # fill market orders at the last price while the market is closed
     "confirm_orders": True,
     "check_updates": True,  # one request to GitHub per start
+    "send_error_reports": False,  # off until the user switches it on
     "theme": "system",
     "updown": "green-red",
     "account_id": None,
