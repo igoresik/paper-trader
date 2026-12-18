@@ -107,6 +107,10 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
         <Switch checked={settings.check_updates} onChange={(v) => save({ check_updates: v })} label="Check GitHub for a new version when the app starts" />
         <p className="text-[12px] text-ink-3">One request to GitHub per start. Nothing about you or your trades is sent.</p>
       </Section>
+      <Section title="Error reports">
+        <Switch checked={settings.send_error_reports} onChange={(v) => save({ send_error_reports: v })} label="Send a report when the app hits an error" />
+        <p className="text-[12px] text-ink-3">Off until you switch it on. A report holds the kind of error, where in the code it happened, and the app, Windows and Python versions. Errors in the window also send their short message. No names, symbols, prices or trades. It goes to PostHog in the EU.</p>
+      </Section>
       <Section title="Look">
         <Row label="Theme">
           <Segmented size="sm" label="Theme" value={settings.theme} onChange={(theme) => save({ theme })} options={[{ value: "system", label: "Like Windows" }, { value: "dark", label: "Dark" }, { value: "light", label: "Light" }]} />

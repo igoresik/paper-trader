@@ -7,11 +7,13 @@ import { createRoot } from "react-dom/client";
 
 import { App } from "./app";
 import { connect } from "./lib/live";
+import { watchErrors } from "./lib/report";
 
 const client = new QueryClient({
   defaultOptions: { queries: { staleTime: 15_000, refetchOnWindowFocus: false, retry: 1 } },
 });
 connect(client);
+watchErrors();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
