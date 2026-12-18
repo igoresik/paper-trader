@@ -219,7 +219,7 @@ A price from Yahoo's stream reaches the worker, which fills any waiting order it
 - **Websites can't place orders or change anything.** Orders are only accepted as JSON, which browsers don't send across sites without permission, and the app gives none. Any request that changes something is also refused when it comes from another site's page.
 - **Websites can't listen to the live updates.** The live-update connection checks which page opened it.
 - **Nothing to steal.** There are no passwords, keys or real money in the app, and trained models are never saved as files that could run code when loaded.
-- **What leaves your computer:** requests to Yahoo Finance for prices, and, unless you switch it off, one request to GitHub per start to look for a new version. Neither carries anything about you or your trades.
+- **What leaves your computer:** requests to Yahoo Finance for prices, and, unless you switch it off, one request to GitHub per start to look for a new version. Neither carries anything about you or your trades. If you switch on **error reports** in Settings (they are off until you do), an error also sends its kind, where in the code it happened and the app, Windows and Python versions to PostHog in the EU. No names, symbols, prices or trades.
 
 ## Tests
 
