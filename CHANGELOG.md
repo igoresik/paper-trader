@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 1.6.0 (2026-12-19)
 
 - **Dividends.** Cash dividends are paid to the shares held before the ex-date's open and charged to short sellers, once per portfolio, and show up in the cash, the equity curve, the report card, a new Dividends list on the Portfolio page and the CSV export. Rounding goes against you: a payout rounds down to the cent, a payment up. Replays and closed portfolios get none, and dividends from before this version are never paid. The database gets two new tables on its first start (a copy of the old one is saved first).
 - **Good for the day.** Limit, stop and waiting market orders have a new "Good for the day" tick. Such an order ends at the close (4:00 pm New York) of its session if its price wasn't reached, and its cash or shares are free again. Placed after the close or at the weekend, it ends at the next session's close. Ended orders show up under Orders > Ended with the reason. Without the tick nothing changes: an order stays until it fills or is cancelled. If the app was closed over the close, the prices it missed are matched first, so an order that reached its price still fills. The app has no list of market holidays, so on one a day order simply lasts until 4:00 pm. Replays have it too.
